@@ -1023,6 +1023,43 @@ export async function getHolderBreakdown(actor: AuthUser) {
     pendingCounts.map((row) => [row.toUserId, row._count._all]),
   );
 
+  const qtyBalances = await prisma.stockBalance.findMany({
+    where: {
+      holderUserId: { in: holders.map((h) => h.id) },
+      quantity: { gt: 0 },
+      type: { trackingMode: "quantity" },
+    },
+    select: { holderUserId: true, quantity: true },
+  });
+  const qtyHeldByUser = new Map<string, number>();
+  for (const bal of qtyBalances) {
+    if (!bal.holderUserId) continue;
+    qtyHeldByUser.set(
+      bal.holderUserId,
+      (qtyHeldByUser.get(bal.holderUserId) ?? 0) + bal.quantity,
+    );
+  }
+
+  // Pending quantity assignments are reserved at warehouse, not yet on the
+  // holder — surface them via pendingAssignments + optional in_transit note.
+  const pendingQty = await prisma.stockTransfer.findMany({
+    where: {
+      kind: "assignment",
+      status: "pending",
+      toUserId: { in: holders.map((h) => h.id) },
+      quantity: { not: null },
+      typeId: { not: null },
+    },
+    select: { toUserId: true, quantity: true },
+  });
+  const pendingQtyByUser = new Map<string, number>();
+  for (const row of pendingQty) {
+    pendingQtyByUser.set(
+      row.toUserId,
+      (pendingQtyByUser.get(row.toUserId) ?? 0) + (row.quantity ?? 0),
+    );
+  }
+
   return holders.map((holder) => {
     const byStatus: Record<string, number> = {};
     let total = 0;
@@ -1031,6 +1068,8 @@ export async function getHolderBreakdown(actor: AuthUser) {
       byStatus[row.status] = row._count._all;
       total += row._count._all;
     }
+    const qtyHeld = qtyHeldByUser.get(holder.id) ?? 0;
+    const qtyPending = pendingQtyByUser.get(holder.id) ?? 0;
     return {
       holder: {
         id: holder.id,
@@ -1039,10 +1078,10 @@ export async function getHolderBreakdown(actor: AuthUser) {
         role: holder.role,
         workingDistrict: holder.workingDistrict ?? undefined,
       },
-      total,
+      total: total + qtyHeld,
       byStatus: {
-        in_transit: byStatus.in_transit ?? 0,
-        with_holder: byStatus.with_holder ?? 0,
+        in_transit: (byStatus.in_transit ?? 0) + qtyPending,
+        with_holder: (byStatus.with_holder ?? 0) + qtyHeld,
         sold: byStatus.sold ?? 0,
         returned_by_customer: byStatus.returned_by_customer ?? 0,
         damaged: byStatus.damaged ?? 0,
