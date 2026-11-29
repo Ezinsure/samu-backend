@@ -503,6 +503,84 @@ export async function listMyEntries(
   };
 }
 
+/**
+ * Read-only Irembo recruits for Logged evidence (auto_irembo metric).
+ * Matches overview count: agents with recruitedByUserId in the month range.
+ */
+export async function listIremboRecruits(
+  viewer: AuthUser,
+  opts: {
+    month?: string;
+    monthFrom?: string;
+    monthTo?: string;
+  } = {},
+) {
+  if (!canActAsCoa(viewer.role)) throw errors.forbidden();
+
+  const hasRange = isYearMonth(opts.monthFrom) || isYearMonth(opts.monthTo);
+  const month = isYearMonth(opts.month) ? opts.month : currentUtcMonth();
+  const monthFrom = isYearMonth(opts.monthFrom)
+    ? opts.monthFrom
+    : hasRange
+      ? month
+      : month;
+  const monthTo = isYearMonth(opts.monthTo)
+    ? opts.monthTo
+    : hasRange
+      ? month
+      : month;
+
+  if (monthFrom > monthTo) {
+    throw errors.badRequest("monthFrom must be on or before monthTo");
+  }
+
+  const { start } = monthBounds(monthFrom);
+  const { end } = monthBounds(monthTo);
+
+  const agents = await prisma.agent.findMany({
+    where: {
+      recruitedByUserId: viewer.id,
+      createdAt: { gte: start, lt: end },
+    },
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      phone: true,
+      email: true,
+      status: true,
+      reviewStatus: true,
+      geoDistrict: true,
+      geoSector: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: "desc" },
+    take: 500,
+  });
+
+  return {
+    monthFrom,
+    monthTo,
+    data: agents.map((agent) => ({
+      id: agent.id,
+      code: agent.code,
+      name: agent.name,
+      phone: agent.phone,
+      email: agent.email ?? undefined,
+      status: agent.status,
+      reviewStatus: agent.reviewStatus,
+      district: agent.geoDistrict,
+      sector: agent.geoSector,
+      /** Invite public form uses pending_review; COA-created agents are accepted. */
+      source:
+        agent.reviewStatus === "pending_review"
+          ? ("invite_link" as const)
+          : ("coa_logged" as const),
+      createdAt: agent.createdAt.toISOString(),
+    })),
+  };
+}
+
 export async function createEntry(
   input: CreatePerformanceEntryInput,
   actor: AuthUser,
