@@ -1008,10 +1008,8 @@ export async function getMyStockOverview(actor: AuthUser) {
     _count: { _all: true },
   });
   const byStatus: Record<string, number> = {};
-  let total = 0;
   for (const row of grouped) {
     byStatus[row.status] = row._count._all;
-    total += row._count._all;
   }
 
   const byTypeRows = await prisma.stockUnit.groupBy({
@@ -1040,23 +1038,49 @@ export async function getMyStockOverview(actor: AuthUser) {
     })
     .filter((row) => row.total > 0);
 
-  const pendingIncoming = await prisma.stockTransfer.count({
-    where: {
-      kind: "assignment",
-      status: "pending",
-      toUserId: actor.id,
-    },
-  });
+  const [pendingIncoming, pendingQtyTransfers, holderBalances] =
+    await Promise.all([
+      prisma.stockTransfer.count({
+        where: {
+          kind: "assignment",
+          status: "pending",
+          toUserId: actor.id,
+        },
+      }),
+      // Quantity SIMs pending accept — reserved at warehouse, not yet on-hand.
+      prisma.stockTransfer.findMany({
+        where: {
+          kind: "assignment",
+          status: "pending",
+          toUserId: actor.id,
+          quantity: { not: null },
+          typeId: { not: null },
+        },
+        select: { quantity: true, typeId: true },
+      }),
+      prisma.stockBalance.findMany({
+        where: {
+          holderUserId: actor.id,
+          quantity: { gt: 0 },
+          type: { trackingMode: "quantity", enabled: true },
+        },
+        include: { type: { select: { id: true, key: true, label: true } } },
+      }),
+    ]);
 
-  // Quantity-tracked pools held by this user (e.g. SIMs on hand).
-  const holderBalances = await prisma.stockBalance.findMany({
-    where: {
-      holderUserId: actor.id,
-      quantity: { gt: 0 },
-      type: { trackingMode: "quantity", enabled: true },
-    },
-    include: { type: { select: { id: true, key: true, label: true } } },
-  });
+  let qtyPending = 0;
+  const pendingQtyByType = new Map<string, number>();
+  for (const row of pendingQtyTransfers) {
+    const q = row.quantity ?? 0;
+    qtyPending += q;
+    if (row.typeId) {
+      pendingQtyByType.set(
+        row.typeId,
+        (pendingQtyByType.get(row.typeId) ?? 0) + q,
+      );
+    }
+  }
+
   let qtyHeld = 0;
   const quantityBalances = holderBalances.map((bal) => {
     qtyHeld += bal.quantity;
@@ -1065,6 +1089,9 @@ export async function getMyStockOverview(actor: AuthUser) {
       quantity: bal.quantity,
     };
   });
+
+  const withHolderSerialized = byStatus.with_holder ?? 0;
+  const inTransitSerialized = byStatus.in_transit ?? 0;
 
   const byTypeWithQty = [...byType];
   for (const bal of holderBalances) {
@@ -1083,13 +1110,32 @@ export async function getMyStockOverview(actor: AuthUser) {
       });
     }
   }
+  for (const [typeId, pending] of pendingQtyByType) {
+    const type = types.find((t) => t.id === typeId);
+    if (!type) continue;
+    const existing = byTypeWithQty.find((row) => row.type.id === typeId);
+    if (existing) {
+      existing.total += pending;
+      existing.byStatus = {
+        ...existing.byStatus,
+        in_transit: (existing.byStatus.in_transit ?? 0) + pending,
+      };
+    } else {
+      byTypeWithQty.push({
+        type: { id: type.id, key: type.key, label: type.label },
+        total: pending,
+        byStatus: { in_transit: pending },
+      });
+    }
+  }
 
+  // Total / on-hand = accepted only. In-transit (serialized + pending qty) is separate.
   return {
-    total: total + qtyHeld,
+    total: withHolderSerialized + qtyHeld,
     byStatus: {
       in_warehouse: byStatus.in_warehouse ?? 0,
-      in_transit: byStatus.in_transit ?? 0,
-      with_holder: (byStatus.with_holder ?? 0) + qtyHeld,
+      in_transit: inTransitSerialized + qtyPending,
+      with_holder: withHolderSerialized + qtyHeld,
       sold: byStatus.sold ?? 0,
       returned_by_customer: byStatus.returned_by_customer ?? 0,
       damaged: byStatus.damaged ?? 0,
