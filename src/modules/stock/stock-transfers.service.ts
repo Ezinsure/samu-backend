@@ -24,9 +24,14 @@ import type {
   CreateQuantityReturnInput,
   DeclineTransferInput,
   ListTransfersQuery,
+  PreviewAssignmentInput,
   RespondQuantityAssignmentInput,
   RespondTransferInput,
 } from "./stock.schemas.js";
+
+function normalizeSerial(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, "");
+}
 
 type RequestMeta = { ip?: string; userAgent?: string };
 
@@ -297,6 +302,149 @@ async function createQuantityAssignment(input: {
   }
 
   return toPublicTransfer(full);
+}
+
+export type AssignmentPreviewRowStatus =
+  | "ready"
+  | "not_found"
+  | "wrong_type"
+  | "not_in_warehouse"
+  | "held_by_other"
+  | "pending_assignment"
+  | "duplicate_in_paste";
+
+/**
+ * Validate pasted serials for assignment — warehouse, type, and not already
+ * on a pending handoff. Mirrors createAssignment guards without writing.
+ */
+export async function previewAssignment(
+  input: PreviewAssignmentInput,
+  actor: AuthUser,
+) {
+  requireAdmin(actor);
+
+  const type = await prisma.stockItemType.findUnique({
+    where: { key: input.typeKey },
+  });
+  if (!type || !type.enabled) {
+    throw errors.badRequest(`Device type is unavailable: ${input.typeKey}`);
+  }
+  if (isQuantityTracked(type)) {
+    throw errors.badRequest(
+      "Quantity-tracked types are assigned by count, not by pasted serials",
+    );
+  }
+
+  const ordered: string[] = [];
+  for (const raw of input.serials) {
+    const serial = normalizeSerial(raw);
+    if (!serial) continue;
+    ordered.push(serial);
+  }
+
+  const uniqueSerials = [...new Set(ordered)];
+  const units = await prisma.stockUnit.findMany({
+    where: { serial: { in: uniqueSerials, mode: "insensitive" } },
+    include: {
+      type: { select: { id: true, key: true, label: true } },
+      holder: { select: { id: true, name: true } },
+    },
+  });
+  const bySerial = new Map(
+    units.map((u) => [normalizeSerial(u.serial), u] as const),
+  );
+
+  const unitIds = units.map((u) => u.id);
+  const busy =
+    unitIds.length > 0
+      ? await prisma.stockTransferItem.findMany({
+          where: {
+            unitId: { in: unitIds },
+            transfer: { status: "pending", kind: "assignment" },
+          },
+          select: { unitId: true },
+        })
+      : [];
+  const busyIds = new Set(busy.map((b) => b.unitId));
+
+  const rows: Array<{
+    serial: string;
+    status: AssignmentPreviewRowStatus;
+    unitId?: string;
+    detail?: string;
+  }> = [];
+
+  const readyIds: string[] = [];
+  const firstSeen = new Set<string>();
+
+  for (const serial of ordered) {
+    if (firstSeen.has(serial)) {
+      rows.push({
+        serial,
+        status: "duplicate_in_paste",
+        detail: "Repeated in this paste",
+      });
+      continue;
+    }
+    firstSeen.add(serial);
+
+    const unit = bySerial.get(serial);
+    if (!unit) {
+      rows.push({ serial, status: "not_found", detail: "Not in the system" });
+      continue;
+    }
+    if (unit.type.key !== type.key) {
+      rows.push({
+        serial,
+        status: "wrong_type",
+        unitId: unit.id,
+        detail: `Registered as ${unit.type.label}`,
+      });
+      continue;
+    }
+    if (busyIds.has(unit.id)) {
+      rows.push({
+        serial,
+        status: "pending_assignment",
+        unitId: unit.id,
+        detail: "Already on a pending assignment",
+      });
+      continue;
+    }
+    if (unit.holderUserId) {
+      rows.push({
+        serial,
+        status: "held_by_other",
+        unitId: unit.id,
+        detail: unit.holder
+          ? `Held by ${unit.holder.name}`
+          : "Already assigned to a holder",
+      });
+      continue;
+    }
+    if (unit.status !== "in_warehouse") {
+      rows.push({
+        serial,
+        status: "not_in_warehouse",
+        unitId: unit.id,
+        detail: `Status: ${unit.status}`,
+      });
+      continue;
+    }
+
+    rows.push({ serial, status: "ready", unitId: unit.id });
+    readyIds.push(unit.id);
+  }
+
+  const ready = rows.filter((r) => r.status === "ready").length;
+  return {
+    type: { id: type.id, key: type.key, label: type.label },
+    total: rows.length,
+    ready,
+    blocked: rows.length - ready,
+    rows,
+    readyUnitIds: readyIds,
+  };
 }
 
 export async function createAssignment(

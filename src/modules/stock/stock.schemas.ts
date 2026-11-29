@@ -177,12 +177,14 @@ export const listIntakeBatchesQuerySchema = z.object({
 
 export const listUnitsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  pageSize: z.coerce.number().int().min(1).max(200).default(20),
   search: z.string().trim().max(120).optional(),
   typeKey: z.string().trim().max(60).optional(),
   status: stockUnitStatusSchema.optional(),
   holderUserId: z.string().trim().min(1).optional(),
   intakeBatchId: z.string().trim().min(1).optional(),
+  /** Default newest (lists). Use oldest for FIFO assign preview. */
+  sort: z.enum(["newest", "oldest"]).default("newest"),
   /**
    * When true, scope to the caller's usable stock:
    * - TC/COA: units they hold
@@ -192,6 +194,12 @@ export const listUnitsQuerySchema = z.object({
     .enum(["true", "false"])
     .optional()
     .transform((v) => v === "true"),
+});
+
+/** Validate pasted serials before creating an assignment. */
+export const previewAssignmentSchema = z.object({
+  typeKey: z.string().trim().min(2).max(60),
+  serials: z.array(z.string().trim().min(1).max(80)).min(1).max(500),
 });
 
 export const createAssignmentSchema = z
@@ -384,6 +392,7 @@ export const disposeFaultySchema = z.object({
 });
 
 export type CreateAssignmentInput = z.infer<typeof createAssignmentSchema>;
+export type PreviewAssignmentInput = z.infer<typeof previewAssignmentSchema>;
 export type RespondQuantityAssignmentInput = z.infer<
   typeof respondQuantityAssignmentSchema
 >;
