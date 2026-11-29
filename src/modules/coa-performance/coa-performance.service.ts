@@ -19,9 +19,12 @@ import {
   consumeUnits,
   restoreUnitsForRef,
 } from "../stock/stock-sales.service.js";
+import { normalizeNidDigits } from "../../lib/field-validation.js";
 import {
   CLIENT_FIELD_REQUIREMENTS,
+  CLIENT_GEO_REQUIREMENTS,
   type CreatePerformanceEntryInput,
+  type UpdateEvidenceClientInput,
 } from "./coa-performance.schemas.js";
 import { PARTNER_EZINSURE } from "../partners/partners.schemas.js";
 import {
@@ -75,21 +78,32 @@ async function progressForCoa(
   const entries = await prisma.coaPerformanceEntry.findMany({
     where: { coaUserId, month: period },
     include: {
+      clientRows: { select: { completionStatus: true } },
       _count: { select: { clientRows: true, files: true } },
     },
   });
 
   const totalsByMetric = new Map<
     string,
-    { clients: number; files: number }
+    { clients: number; complete: number; incomplete: number; files: number }
   >();
   for (const entry of entries) {
     const prev = totalsByMetric.get(entry.metricId) ?? {
       clients: 0,
+      complete: 0,
+      incomplete: 0,
       files: 0,
     };
+    let complete = 0;
+    let incomplete = 0;
+    for (const row of entry.clientRows) {
+      if (row.completionStatus === "incomplete") incomplete += 1;
+      else complete += 1;
+    }
     totalsByMetric.set(entry.metricId, {
       clients: prev.clients + entry._count.clientRows,
+      complete: prev.complete + complete,
+      incomplete: prev.incomplete + incomplete,
       files: prev.files + entry._count.files,
     });
   }
@@ -122,15 +136,22 @@ async function progressForCoa(
   return enabled.map((metric) => {
     const totals = totalsByMetric.get(metric.id) ?? {
       clients: 0,
+      complete: 0,
+      incomplete: 0,
       files: 0,
     };
     let actual = 0;
     let verified: number | null = null;
+    let incomplete: number | null = null;
     if (metric.evidenceType === "auto_irembo") {
       actual = iremboCount;
     } else if (metric.key === "ezinsure_agents_applied") {
       actual = ezinsureLogged;
       verified = ezinsureVerified;
+    } else if (metric.key === "bk_accounts") {
+      // Primary progress = completed accounts only; incomplete tracked separately.
+      actual = totals.complete;
+      incomplete = totals.incomplete;
     } else if (metric.evidenceType === "client_rows") {
       actual = totals.clients;
     } else if (metric.evidenceType === "file_upload") {
@@ -141,6 +162,7 @@ async function progressForCoa(
       metric,
       actual,
       verified,
+      incomplete,
       target: metric.monthlyTarget,
       remaining: Math.max(0, metric.monthlyTarget - actual),
       percent:
@@ -355,6 +377,7 @@ function toPublicEntry(entry: {
     gpsLng?: number | null;
     gpsPhotoKey?: string | null;
     stockUnitIds?: string[];
+    completionStatus?: "complete" | "incomplete";
     customerReturnedAt?: Date | null;
     customerReturnReason?: string | null;
     createdAt: Date;
@@ -395,6 +418,7 @@ function toPublicEntry(entry: {
       gpsLng: c.gpsLng ?? undefined,
       gpsPhotoKey: c.gpsPhotoKey ?? undefined,
       stockUnitIds: c.stockUnitIds ?? [],
+      completionStatus: c.completionStatus ?? "complete",
       customerReturnedAt: c.customerReturnedAt?.toISOString(),
       customerReturnReason: c.customerReturnReason ?? undefined,
       createdAt: c.createdAt.toISOString(),
@@ -526,7 +550,10 @@ export async function createEntry(
     throw errors.badRequest("Choose an internet type (SIM or Router)");
   }
 
-  let normalized: NormalizedClientRow[] = [];
+  type EntryClientRow = NormalizedClientRow & {
+    completionStatus?: "complete" | "incomplete";
+  };
+  let normalized: EntryClientRow[] = [];
 
   if (hasVariants && resolvedVariantKey) {
     const variant = await getVariant(metric.key, resolvedVariantKey);
@@ -547,7 +574,7 @@ export async function createEntry(
     );
   } else {
     const required = CLIENT_FIELD_REQUIREMENTS[metric.key] ?? ["phone"];
-    const requireGeo = metric.key === "ezinsure_agents_applied";
+    const geoRule = CLIENT_GEO_REQUIREMENTS[metric.key];
     for (const [index, client] of clients.entries()) {
       if (!client.fullName?.trim()) {
         throw errors.badRequest(`Client ${index + 1}: name is required`);
@@ -560,7 +587,15 @@ export async function createEntry(
           );
         }
       }
-      if (requireGeo) {
+      if (required.includes("nidNumber")) {
+        const nid = normalizeNidDigits(String(client.nidNumber ?? ""));
+        if (nid.length !== 16) {
+          throw errors.badRequest(
+            `Client ${index + 1}: National ID must be exactly 16 digits`,
+          );
+        }
+      }
+      if (geoRule?.required) {
         const geo = {
           province:
             blankToNull(client.province) ??
@@ -591,10 +626,14 @@ export async function createEntry(
                 : undefined,
             ),
         };
-        for (const [geoField, value] of Object.entries(geo)) {
-          if (!value) {
+        const needed =
+          geoRule.depth === "cell"
+            ? (["province", "district", "sector", "cell"] as const)
+            : (["province", "district", "sector"] as const);
+        for (const geoField of needed) {
+          if (!geo[geoField]) {
             throw errors.badRequest(
-              `Client ${index + 1}: ${geoField} is required for Ezinsure applicants`,
+              `Client ${index + 1}: ${geoField} is required for this metric`,
             );
           }
         }
@@ -621,16 +660,22 @@ export async function createEntry(
         blankToNull(
           typeof c.data?.cell === "string" ? c.data.cell : undefined,
         );
-      const geoData =
-        metric.key === "ezinsure_agents_applied"
-          ? { province, district, sector, cell }
-          : null;
+      const geoData = geoRule
+        ? {
+            province,
+            district,
+            sector,
+            ...(geoRule.depth === "cell" || cell ? { cell } : {}),
+          }
+        : null;
+      const accountRef = blankToNull(c.accountRef);
+      const nidRaw = blankToNull(c.nidNumber);
       return {
         fullName: c.fullName!.trim(),
         phone: blankToNull(c.phone),
         email: blankToNull(c.email),
-        nidNumber: blankToNull(c.nidNumber),
-        accountRef: blankToNull(c.accountRef),
+        nidNumber: nidRaw ? normalizeNidDigits(nidRaw) : null,
+        accountRef,
         simNumber: blankToNull(c.simNumber),
         variantKey: null,
         data: geoData,
@@ -638,6 +683,10 @@ export async function createEntry(
         gpsLng: null,
         gpsPhotoKey: null,
         stockUnitIds: c.stockUnitIds ?? [],
+        completionStatus:
+          metric.key === "bk_accounts" && !accountRef
+            ? ("incomplete" as const)
+            : ("complete" as const),
       };
     });
   }
@@ -670,6 +719,10 @@ export async function createEntry(
     });
 
     for (const client of normalized) {
+      const completionStatus =
+        "completionStatus" in client && client.completionStatus
+          ? client.completionStatus
+          : "complete";
       const row = await tx.coaEvidenceClient.create({
         data: {
           entryId: created.id,
@@ -685,6 +738,7 @@ export async function createEntry(
           gpsLng: client.gpsLng,
           gpsPhotoKey: client.gpsPhotoKey,
           stockUnitIds: client.stockUnitIds,
+          completionStatus,
         },
       });
 
@@ -935,6 +989,111 @@ export async function getGpsPhotoViewUrl(clientId: string, actor: AuthUser) {
 
   const url = await getSignedObjectUrl(client.gpsPhotoKey, 15 * 60);
   return { id: client.id, url, storageKey: client.gpsPhotoKey };
+}
+
+/**
+ * COA completes an incomplete BK (or similar) client row — typically by adding
+ * the bank account number. Flips completionStatus when accountRef is set.
+ */
+export async function updateEvidenceClient(
+  clientId: string,
+  input: UpdateEvidenceClientInput,
+  actor: AuthUser,
+) {
+  if (!canActAsCoa(actor.role)) throw errors.forbidden();
+
+  const row = await prisma.coaEvidenceClient.findUnique({
+    where: { id: clientId },
+    include: {
+      entry: { include: { metric: { select: { key: true } } } },
+    },
+  });
+  if (!row) throw errors.notFound("Client row not found");
+  if (row.entry.coaUserId !== actor.id && actor.role !== "ADMIN") {
+    throw errors.forbidden();
+  }
+
+  const metricKey = row.entry.metric.key;
+  const nextAccountRef =
+    input.accountRef !== undefined
+      ? blankToNull(input.accountRef)
+      : row.accountRef;
+  const nextEmail =
+    input.email !== undefined ? blankToNull(input.email) : row.email;
+  const nextPhone =
+    input.phone !== undefined ? blankToNull(input.phone) : row.phone;
+  let nextNid =
+    input.nidNumber !== undefined
+      ? blankToNull(input.nidNumber)
+      : row.nidNumber;
+  if (nextNid) nextNid = normalizeNidDigits(nextNid);
+
+  if (metricKey === "bk_accounts" && input.nidNumber !== undefined) {
+    if (!nextNid || nextNid.length !== 16) {
+      throw errors.badRequest("National ID must be exactly 16 digits");
+    }
+  }
+
+  const existingData =
+    row.data && typeof row.data === "object" && !Array.isArray(row.data)
+      ? { ...(row.data as Record<string, unknown>) }
+      : {};
+  const geoTouched =
+    input.province !== undefined ||
+    input.district !== undefined ||
+    input.sector !== undefined ||
+    input.cell !== undefined;
+  if (geoTouched) {
+    if (input.province !== undefined) {
+      existingData.province = blankToNull(input.province);
+    }
+    if (input.district !== undefined) {
+      existingData.district = blankToNull(input.district);
+    }
+    if (input.sector !== undefined) {
+      existingData.sector = blankToNull(input.sector);
+    }
+    if (input.cell !== undefined) {
+      existingData.cell = blankToNull(input.cell);
+    }
+  }
+
+  const completionStatus =
+    metricKey === "bk_accounts"
+      ? nextAccountRef
+        ? "complete"
+        : "incomplete"
+      : row.completionStatus;
+
+  const updated = await prisma.coaEvidenceClient.update({
+    where: { id: clientId },
+    data: {
+      accountRef: nextAccountRef,
+      email: nextEmail,
+      phone: nextPhone,
+      nidNumber: nextNid,
+      ...(geoTouched
+        ? { data: existingData as Prisma.InputJsonValue }
+        : {}),
+      completionStatus,
+    },
+  });
+
+  return {
+    id: updated.id,
+    fullName: updated.fullName,
+    phone: updated.phone ?? undefined,
+    email: updated.email ?? undefined,
+    nidNumber: updated.nidNumber ?? undefined,
+    accountRef: updated.accountRef ?? undefined,
+    completionStatus: updated.completionStatus,
+    data:
+      updated.data &&
+      typeof updated.data === "object" &&
+      !Array.isArray(updated.data)
+        ? (updated.data as Record<string, unknown>)
+        : undefined,
+  };
 }
 
 export async function deleteEntry(entryId: string, actor: AuthUser) {

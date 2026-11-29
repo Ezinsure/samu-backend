@@ -8,6 +8,7 @@ import { errors } from "../../lib/errors.js";
 import {
   createPerformanceEntrySchema,
   monthSchema,
+  updateEvidenceClientSchema,
 } from "./coa-performance.schemas.js";
 import * as service from "./coa-performance.service.js";
 
@@ -320,6 +321,27 @@ coaPerformanceRouter.get(
       if (!req.user) throw errors.unauthorized();
       const data = await service.getEvidenceFileViewUrl(
         String(req.params.id),
+        req.user,
+      );
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+coaPerformanceRouter.patch(
+  "/clients/:id",
+  writeLimiter,
+  requireWrite,
+  requireRoles(...ACTORS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = updateEvidenceClientSchema.parse(req.body);
+      const data = await service.updateEvidenceClient(
+        String(req.params.id),
+        body,
         req.user,
       );
       res.json({ data });

@@ -55,8 +55,35 @@ export const CLIENT_FIELD_REQUIREMENTS: Record<
   string,
   Array<"phone" | "email" | "nidNumber" | "accountRef" | "simNumber">
 > = {
-  bk_accounts: ["phone", "email", "accountRef"],
+  /** Account number optional → incomplete until filled; email optional. */
+  bk_accounts: ["phone", "nidNumber"],
   ezinsure_agents_applied: ["phone", "email"],
   internet_subscriptions: ["phone", "simNumber"],
   internet_agents_applied: ["phone", "nidNumber"],
 };
+
+/** Metrics that collect province / district / sector (cell optional unless listed). */
+export const CLIENT_GEO_REQUIREMENTS: Record<
+  string,
+  { depth: "sector" | "cell"; required: boolean }
+> = {
+  bk_accounts: { depth: "sector", required: true },
+  ezinsure_agents_applied: { depth: "cell", required: true },
+};
+
+export const updateEvidenceClientSchema = z.object({
+  accountRef: optionalText(80),
+  email: z
+    .union([z.string().trim().email().max(320), z.literal("")])
+    .optional(),
+  phone: optionalText(32),
+  nidNumber: optionalText(20),
+  province: optionalText(80),
+  district: optionalText(80),
+  sector: optionalText(80),
+  cell: optionalText(80),
+});
+
+export type UpdateEvidenceClientInput = z.infer<
+  typeof updateEvidenceClientSchema
+>;
