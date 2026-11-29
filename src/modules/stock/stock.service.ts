@@ -186,7 +186,35 @@ export async function listTypes(actor: AuthUser, opts?: { includeDisabled?: bool
     include: { _count: { select: { units: true } } },
     orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
   });
-  return rows.map(toPublicType);
+
+  // For quantity-tracked types, unitCount is the live pool (balances), not
+  // legacy serialized StockUnit rows.
+  const quantityRows = rows.filter((r) => r.trackingMode === "quantity");
+  if (quantityRows.length === 0) return rows.map(toPublicType);
+
+  const balances = await prisma.stockBalance.findMany({
+    where: { typeId: { in: quantityRows.map((r) => r.id) } },
+    select: {
+      typeId: true,
+      holderUserId: true,
+      quantity: true,
+      reservedQuantity: true,
+    },
+  });
+  const poolByType = new Map<string, number>();
+  for (const bal of balances) {
+    const onHand =
+      bal.holderUserId == null
+        ? Math.max(0, bal.quantity) // include reserved (pending assign) in type pool
+        : Math.max(0, bal.quantity);
+    poolByType.set(bal.typeId, (poolByType.get(bal.typeId) ?? 0) + onHand);
+  }
+
+  return rows.map((row) => {
+    const base = toPublicType(row);
+    if (row.trackingMode !== "quantity") return base;
+    return { ...base, unitCount: poolByType.get(row.id) ?? 0 };
+  });
 }
 
 export async function createType(
@@ -263,100 +291,159 @@ export async function getOverview(actor: AuthUser) {
   requireAdmin(actor);
   await ensureStockItemTypes();
 
-  const grouped = await prisma.stockUnit.groupBy({
+  const types = await prisma.stockItemType.findMany({
+    where: { enabled: true },
+    orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+  });
+  const quantityTypeIds = new Set(
+    types.filter((t) => t.trackingMode === "quantity").map((t) => t.id),
+  );
+
+  // Serialized devices: count StockUnit rows.
+  // Quantity-tracked types (e.g. SIMs): ignore legacy serial pool rows for
+  // on-hand statuses — balances are the source of truth. Keep sold/faulty
+  // units created when a serial is bound at sale/activation.
+  const serializedGrouped = await prisma.stockUnit.groupBy({
     by: ["status"],
+    where: { typeId: { notIn: [...quantityTypeIds] } },
     _count: { _all: true },
   });
+  const quantityTerminalGrouped =
+    quantityTypeIds.size > 0
+      ? await prisma.stockUnit.groupBy({
+          by: ["status"],
+          where: {
+            typeId: { in: [...quantityTypeIds] },
+            status: {
+              in: [
+                "sold",
+                "returned_by_customer",
+                "damaged",
+                "returned_to_supplier",
+                "written_off",
+              ],
+            },
+          },
+          _count: { _all: true },
+        })
+      : [];
+
   const byStatus: Record<string, number> = {};
-  let total = 0;
-  for (const row of grouped) {
-    byStatus[row.status] = row._count._all;
-    total += row._count._all;
+  for (const row of [...serializedGrouped, ...quantityTerminalGrouped]) {
+    byStatus[row.status] = (byStatus[row.status] ?? 0) + row._count._all;
   }
 
   const byTypeRows = await prisma.stockUnit.groupBy({
     by: ["typeId", "status"],
     _count: { _all: true },
   });
-  const types = await prisma.stockItemType.findMany({
-    where: { enabled: true },
-    orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
-  });
-  const typeMap = new Map(types.map((t) => [t.id, t]));
 
-  const byType = types.map((t) => {
-    const counts: Record<string, number> = {};
-    let typeTotal = 0;
-    for (const row of byTypeRows) {
-      if (row.typeId !== t.id) continue;
-      counts[row.status] = row._count._all;
-      typeTotal += row._count._all;
-    }
-    return {
-      type: { id: t.id, key: t.key, label: t.label },
-      total: typeTotal,
-      byStatus: counts,
-    };
-  });
-
-  // Keep orphaned typeIds (disabled) out of overview cards but include in total via byStatus.
-  void typeMap;
-
-  // Quantity-tracked pools (SIMs) contribute to warehouse / with_holder totals.
   const balances = await prisma.stockBalance.findMany({
     where: { type: { trackingMode: "quantity", enabled: true } },
     include: { type: { select: { id: true, key: true, label: true } } },
   });
-  let qtyWarehouse = 0;
-  let qtyWithHolder = 0;
-  const qtyByTypeId = new Map<string, { warehouse: number; withHolder: number }>();
+
+  const qtyByTypeId = new Map<
+    string,
+    { warehouse: number; withHolder: number; inTransit: number }
+  >();
   for (const bal of balances) {
-    const available =
-      bal.holderUserId == null
-        ? Math.max(0, bal.quantity - bal.reservedQuantity)
-        : Math.max(0, bal.quantity);
-    const reserved =
-      bal.holderUserId == null ? Math.max(0, bal.reservedQuantity) : 0;
-    if (bal.holderUserId == null) {
-      qtyWarehouse += available;
-    } else {
-      qtyWithHolder += available;
-    }
     const bucket = qtyByTypeId.get(bal.typeId) ?? {
       warehouse: 0,
       withHolder: 0,
+      inTransit: 0,
     };
-    if (bal.holderUserId == null) bucket.warehouse += available;
-    else bucket.withHolder += available;
+    if (bal.holderUserId == null) {
+      bucket.warehouse += Math.max(0, bal.quantity - bal.reservedQuantity);
+      bucket.inTransit += Math.max(0, bal.reservedQuantity);
+    } else {
+      bucket.withHolder += Math.max(0, bal.quantity);
+    }
     qtyByTypeId.set(bal.typeId, bucket);
-    // Pending quantity assignments sit in reserved warehouse stock → in_transit.
-    void reserved;
   }
 
-  const qtyInTransit = balances
-    .filter((b) => b.holderUserId == null)
-    .reduce((sum, b) => sum + Math.max(0, b.reservedQuantity), 0);
+  let qtyWarehouse = 0;
+  let qtyWithHolder = 0;
+  let qtyInTransit = 0;
+  for (const q of qtyByTypeId.values()) {
+    qtyWarehouse += q.warehouse;
+    qtyWithHolder += q.withHolder;
+    qtyInTransit += q.inTransit;
+  }
 
-  const byTypeWithQty = byType.map((row) => {
-    const q = qtyByTypeId.get(row.type.id);
-    if (!q) return row;
+  const byType = types.map((t) => {
+    const counts: Record<string, number> = {};
+    let serializedTotal = 0;
+    for (const row of byTypeRows) {
+      if (row.typeId !== t.id) continue;
+      counts[row.status] = row._count._all;
+      serializedTotal += row._count._all;
+    }
+
+    if (t.trackingMode === "quantity") {
+      const q = qtyByTypeId.get(t.id) ?? {
+        warehouse: 0,
+        withHolder: 0,
+        inTransit: 0,
+      };
+      const sold = counts.sold ?? 0;
+      const returned = counts.returned_by_customer ?? 0;
+      const damaged = counts.damaged ?? 0;
+      const toSupplier = counts.returned_to_supplier ?? 0;
+      const writtenOff = counts.written_off ?? 0;
+      return {
+        type: {
+          id: t.id,
+          key: t.key,
+          label: t.label,
+          trackingMode: t.trackingMode,
+        },
+        total: q.warehouse + q.withHolder + q.inTransit + sold,
+        byStatus: {
+          in_warehouse: q.warehouse,
+          in_transit: q.inTransit,
+          with_holder: q.withHolder,
+          sold,
+          returned_by_customer: returned,
+          damaged,
+          returned_to_supplier: toSupplier,
+          written_off: writtenOff,
+        },
+        quantityBalance: {
+          warehouse: q.warehouse,
+          withHolder: q.withHolder,
+          inTransit: q.inTransit,
+        },
+      };
+    }
+
     return {
-      ...row,
-      total: row.total + q.warehouse + q.withHolder,
-      byStatus: {
-        ...row.byStatus,
-        in_warehouse: (row.byStatus.in_warehouse ?? 0) + q.warehouse,
-        with_holder: (row.byStatus.with_holder ?? 0) + q.withHolder,
+      type: {
+        id: t.id,
+        key: t.key,
+        label: t.label,
+        trackingMode: t.trackingMode,
       },
-      quantityBalance: {
-        warehouse: q.warehouse,
-        withHolder: q.withHolder,
-      },
+      total: serializedTotal,
+      byStatus: counts,
     };
   });
 
+  const total =
+    (byStatus.in_warehouse ?? 0) +
+    (byStatus.in_transit ?? 0) +
+    (byStatus.with_holder ?? 0) +
+    (byStatus.sold ?? 0) +
+    (byStatus.returned_by_customer ?? 0) +
+    (byStatus.damaged ?? 0) +
+    (byStatus.returned_to_supplier ?? 0) +
+    (byStatus.written_off ?? 0) +
+    qtyWarehouse +
+    qtyWithHolder +
+    qtyInTransit;
+
   return {
-    total: total + qtyWarehouse + qtyWithHolder + qtyInTransit,
+    total,
     byStatus: {
       in_warehouse: (byStatus.in_warehouse ?? 0) + qtyWarehouse,
       in_transit: (byStatus.in_transit ?? 0) + qtyInTransit,
@@ -367,7 +454,7 @@ export async function getOverview(actor: AuthUser) {
       returned_to_supplier: byStatus.returned_to_supplier ?? 0,
       written_off: byStatus.written_off ?? 0,
     },
-    byType: byTypeWithQty,
+    byType,
   };
 }
 
