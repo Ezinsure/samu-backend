@@ -23,6 +23,7 @@ import {
   listIntakeBatchesQuerySchema,
   listTransfersQuerySchema,
   listUnitsQuerySchema,
+  previewAssignmentSchema,
   previewIntakeSchema,
   respondQuantityAssignmentSchema,
   respondTransferSchema,
@@ -433,6 +434,23 @@ stockRouter.post(
       if (!req.user) throw errors.unauthorized();
       const body = disposeFaultySchema.parse(req.body);
       const data = await faulty.disposeFaulty(body, req.user, meta(req));
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+stockRouter.post(
+  "/transfers/assignments/preview",
+  adminOnly,
+  requireWrite,
+  writeLimiter,
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = previewAssignmentSchema.parse(req.body);
+      const data = await transfers.previewAssignment(body, req.user);
       res.json({ data });
     } catch (error) {
       next(error);

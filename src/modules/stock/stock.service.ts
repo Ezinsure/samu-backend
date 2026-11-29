@@ -848,7 +848,9 @@ export async function listUnits(query: ListUnitsQuery, actor: AuthUser) {
           select: { id: true, label: true, receivedAt: true },
         },
       },
-      orderBy: [{ createdAt: "desc" }],
+      orderBy: [
+        { createdAt: query.sort === "oldest" ? "asc" : "desc" },
+      ],
       skip,
       take: query.pageSize,
     }),
