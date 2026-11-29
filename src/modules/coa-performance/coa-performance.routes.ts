@@ -169,6 +169,38 @@ coaPerformanceRouter.get(
   },
 );
 
+coaPerformanceRouter.get(
+  "/irembo-recruits",
+  requireRoles(...ACTORS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const month =
+        typeof req.query.month === "string" ? req.query.month : undefined;
+      const monthFrom =
+        typeof req.query.monthFrom === "string"
+          ? req.query.monthFrom
+          : undefined;
+      const monthTo =
+        typeof req.query.monthTo === "string" ? req.query.monthTo : undefined;
+      const result = await service.listIremboRecruits(req.user, {
+        month,
+        monthFrom,
+        monthTo,
+      });
+      res.json({
+        data: result.data,
+        meta: {
+          monthFrom: result.monthFrom,
+          monthTo: result.monthTo,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
 coaPerformanceRouter.post(
   "/entries",
   writeLimiter,
