@@ -1062,14 +1062,14 @@ export async function getHolderBreakdown(actor: AuthUser) {
 
   return holders.map((holder) => {
     const byStatus: Record<string, number> = {};
-    let total = 0;
     for (const row of grouped) {
       if (row.holderUserId !== holder.id) continue;
       byStatus[row.status] = row._count._all;
-      total += row._count._all;
     }
     const qtyHeld = qtyHeldByUser.get(holder.id) ?? 0;
     const qtyPending = pendingQtyByUser.get(holder.id) ?? 0;
+    const withHolder = (byStatus.with_holder ?? 0) + qtyHeld;
+    const inTransit = (byStatus.in_transit ?? 0) + qtyPending;
     return {
       holder: {
         id: holder.id,
@@ -1078,10 +1078,11 @@ export async function getHolderBreakdown(actor: AuthUser) {
         role: holder.role,
         workingDistrict: holder.workingDistrict ?? undefined,
       },
-      total: total + qtyHeld,
+      // Accepted on-hand only — pending assignments stay in in_transit.
+      total: withHolder,
       byStatus: {
-        in_transit: (byStatus.in_transit ?? 0) + qtyPending,
-        with_holder: (byStatus.with_holder ?? 0) + qtyHeld,
+        in_transit: inTransit,
+        with_holder: withHolder,
         sold: byStatus.sold ?? 0,
         returned_by_customer: byStatus.returned_by_customer ?? 0,
         damaged: byStatus.damaged ?? 0,
