@@ -215,6 +215,12 @@ enum CoaEvidenceType {
   auto_irembo
 }
 
+/// Whether a client evidence row still needs follow-up (e.g. BK account number).
+enum CoaEvidenceCompletionStatus {
+  complete
+  incomplete
+}
+
 /// How a device type is tracked in inventory.
 enum StockTrackingMode {
   serialized
@@ -1075,6 +1081,8 @@ model CoaEvidenceClient {
   gpsPhotoKey     String?  @map("gps_photo_key")
   /// Stock unit ids consumed when this row was logged (serial pickers).
   stockUnitIds    String[] @default([]) @map("stock_unit_ids")
+  /// BK (and similar): incomplete until required follow-up fields are filled.
+  completionStatus CoaEvidenceCompletionStatus @default(complete) @map("completion_status")
   customerReturnedAt DateTime? @map("customer_returned_at")
   customerReturnReason String? @map("customer_return_reason")
   createdAt       DateTime @default(now()) @map("created_at")
@@ -1084,6 +1092,7 @@ model CoaEvidenceClient {
   @@index([entryId])
   @@index([phone])
   @@index([variantKey])
+  @@index([completionStatus])
   @@map("coa_evidence_clients")
 }
 
