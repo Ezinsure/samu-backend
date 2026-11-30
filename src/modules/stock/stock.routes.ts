@@ -713,7 +713,7 @@ stockRouter.post(
     try {
       if (!req.user) throw errors.unauthorized();
       const body = createQuantityReturnSchema.parse(req.body);
-      const data = await transfers.createQuantityReturn(
+      const data = await returns.createQuantityReturn(
         body,
         req.user,
         meta(req),

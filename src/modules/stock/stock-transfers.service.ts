@@ -21,7 +21,6 @@ import {
 } from "./stock-balance.service.js";
 import type {
   CreateAssignmentInput,
-  CreateQuantityReturnInput,
   DeclineTransferInput,
   ListTransfersQuery,
   PreviewAssignmentInput,
@@ -878,92 +877,6 @@ export async function respondQuantityAssignment(
     objectType: "stock_transfer",
     objectId: full.id,
     summary: `${actor.name} ${input.accept ? "accepted" : "declined"} quantity assignment ${full.id}.`,
-    ip: meta?.ip,
-    userAgent: meta?.userAgent,
-  });
-  return toPublicTransfer(full);
-}
-
-/** Holder returns unused quantity-tracked stock (e.g. SIMs) to warehouse. */
-export async function createQuantityReturn(
-  input: CreateQuantityReturnInput,
-  actor: AuthUser,
-  meta?: RequestMeta,
-) {
-  requireStockAccess(actor);
-  if (isAdmin(actor)) {
-    throw errors.badRequest("Admins should adjust warehouse stock via intake");
-  }
-
-  const type = await prisma.stockItemType.findUnique({
-    where: { key: input.typeKey },
-  });
-  if (!type || !type.enabled || !isQuantityTracked(type)) {
-    throw errors.badRequest("Only quantity-tracked types can use quantity returns");
-  }
-
-  const status = input.submit === false ? "draft" : "pending";
-  const transferId = await prisma.$transaction(async (tx) => {
-    if (status === "pending") {
-      await debitBalance(tx, {
-        typeId: type.id,
-        holderUserId: actor.id,
-        quantity: input.quantity,
-        kind: "return",
-        actorUserId: actor.id,
-        fromHolderId: actor.id,
-        toHolderId: null,
-        reasonCode: input.reasonCode,
-        note: input.note?.trim() || null,
-      });
-      // Pending office confirm: credit reserved? Simpler: immediately credit warehouse on submit
-      // and keep transfer as audit trail (dual-confirm is heavier for qty).
-      await creditBalance(tx, {
-        typeId: type.id,
-        holderUserId: null,
-        quantity: input.quantity,
-        kind: "return",
-        actorUserId: actor.id,
-        fromHolderId: actor.id,
-        toHolderId: null,
-        reasonCode: input.reasonCode,
-        note: input.note?.trim() || null,
-      });
-    }
-
-    const created = await tx.stockTransfer.create({
-      data: {
-        kind: "return",
-        status: status === "pending" ? "accepted" : "draft",
-        fromUserId: actor.id,
-        toUserId: actor.id,
-        typeId: type.id,
-        quantity: input.quantity,
-        createdByUserId: actor.id,
-        reasonCode: input.reasonCode,
-        note: input.note?.trim() || null,
-        respondedAt: status === "pending" ? new Date() : null,
-        events: {
-          create: {
-            type: status === "pending" ? "accepted" : "created",
-            actorUserId: actor.id,
-            revision: 1,
-            note: input.note?.trim() || null,
-            payload: { quantity: input.quantity, typeKey: type.key },
-          },
-        },
-      },
-    });
-    return created.id;
-  });
-
-  const full = await loadTransferOrThrow(transferId);
-  await writeAuditLog({
-    actorUserId: actor.id,
-    action: "stock.quantity_return",
-    objectType: "stock_transfer",
-    objectId: full.id,
-    summary: `${actor.name} returned ${input.quantity}× ${type.label} to warehouse.`,
     ip: meta?.ip,
     userAgent: meta?.userAgent,
   });

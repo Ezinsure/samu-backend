@@ -10,9 +10,15 @@ import type {
   CancelReturnInput,
   CommentReturnInput,
   ConfirmReturnInput,
+  CreateQuantityReturnInput,
   CreateReturnInput,
   UpdateReturnInput,
 } from "./stock.schemas.js";
+import {
+  creditBalance,
+  debitBalance,
+  isQuantityTracked,
+} from "./stock-balance.service.js";
 import {
   assertCanViewTransfer,
   isAdmin,
@@ -27,6 +33,14 @@ type RequestMeta = { ip?: string; userAgent?: string };
 
 const RETURNABLE_STATUSES = ["with_holder", "returned_by_customer"] as const;
 const OPEN_RETURN_STATUSES = ["draft", "pending"] as const;
+
+function isQuantityReturnTransfer(row: {
+  quantity: number | null;
+  typeId: string | null;
+  items: unknown[];
+}) {
+  return Boolean(row.quantity && row.typeId && row.items.length === 0);
+}
 
 function requireReturnParty(
   transfer: { kind: string; fromUserId: string | null; status: string },
@@ -409,6 +423,125 @@ export async function updateReturn(
   return toPublicTransfer(full);
 }
 
+/** Holder returns unused quantity-tracked stock (e.g. SIMs). Dual-confirm like serialized. */
+export async function createQuantityReturn(
+  input: CreateQuantityReturnInput,
+  actor: AuthUser,
+  meta?: RequestMeta,
+) {
+  requireStockAccess(actor);
+  if (isAdmin(actor)) {
+    throw errors.badRequest("Admins should adjust warehouse stock via intake");
+  }
+  if (!isHolderRole(actor.role)) {
+    throw errors.forbidden();
+  }
+
+  const type = await prisma.stockItemType.findUnique({
+    where: { key: input.typeKey },
+  });
+  if (!type || !type.enabled || !isQuantityTracked(type)) {
+    throw errors.badRequest(
+      "Only quantity-tracked types can use quantity returns",
+    );
+  }
+
+  const office = await resolveOfficeAdmin();
+  const status = input.submit === false ? "draft" : "pending";
+
+  const transferId = await prisma.$transaction(async (tx) => {
+    const created = await tx.stockTransfer.create({
+      data: {
+        kind: "return",
+        status,
+        fromUserId: actor.id,
+        toUserId: office.id,
+        typeId: type.id,
+        quantity: input.quantity,
+        createdByUserId: actor.id,
+        reasonCode: input.reasonCode,
+        note: input.note?.trim() || null,
+        revision: 1,
+        holderConfirmedRevision: status === "pending" ? 1 : null,
+        officeConfirmedRevision: null,
+        events: {
+          create: {
+            type: status === "pending" ? "submitted" : "draft_created",
+            actorUserId: actor.id,
+            revision: 1,
+            note: input.note?.trim() || null,
+            payload: {
+              quantity: input.quantity,
+              typeKey: type.key,
+              awaitingOfficeConfirm: status === "pending",
+            },
+          },
+        },
+      },
+    });
+
+    if (status === "pending") {
+      // Leave holder balance immediately so SIMs cannot be sold while return is open.
+      // Warehouse is credited only after office confirms.
+      await debitBalance(tx, {
+        typeId: type.id,
+        holderUserId: actor.id,
+        quantity: input.quantity,
+        kind: "return",
+        actorUserId: actor.id,
+        fromHolderId: actor.id,
+        toHolderId: null,
+        reasonCode: input.reasonCode,
+        note: input.note?.trim() || null,
+        refType: "stock_transfer",
+        refId: created.id,
+      });
+    }
+
+    return created.id;
+  });
+
+  const full = await loadTransferOrThrow(transferId);
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "stock.quantity_return",
+    objectType: "stock_transfer",
+    objectId: full.id,
+    summary:
+      status === "pending"
+        ? `${actor.name} submitted ${input.quantity}× ${type.label} return (awaiting office confirm).`
+        : `${actor.name} drafted ${input.quantity}× ${type.label} return.`,
+    ip: meta?.ip,
+    userAgent: meta?.userAgent,
+  });
+
+  if (status === "pending") {
+    try {
+      await sendMail({
+        to: office.email,
+        subject: `SAMU: SIM quantity return from ${actor.name}`,
+        text: [
+          `Hello ${office.name},`,
+          "",
+          `${actor.name} submitted a quantity return of ${input.quantity}× ${type.label}.`,
+          `Reason: ${input.reasonCode}`,
+          `Review: ${env.FRONTEND_ORIGIN}/inventory/returns/${full.id}`,
+        ].join("\n"),
+        html: `
+  <p>Hello ${office.name},</p>
+  <p><strong>${actor.name}</strong> submitted <strong>${input.quantity}× ${type.label}</strong> for return.</p>
+  <p>Reason: ${input.reasonCode}</p>
+  <p><a href="${env.FRONTEND_ORIGIN}/inventory/returns/${full.id}">Review return</a></p>
+`,
+      });
+    } catch (err) {
+      logger.warn({ err, transferId: full.id }, "Failed to email office about quantity return");
+    }
+  }
+
+  return toPublicTransfer(full);
+}
+
 export async function submitReturn(
   id: string,
   actor: AuthUser,
@@ -425,6 +558,25 @@ export async function submitReturn(
   }
 
   await prisma.$transaction(async (tx) => {
+    if (isQuantityReturnTransfer(existing)) {
+      if (!existing.typeId || !existing.quantity || !existing.fromUserId) {
+        throw errors.badRequest("Quantity return is missing type or amount");
+      }
+      await debitBalance(tx, {
+        typeId: existing.typeId,
+        holderUserId: existing.fromUserId,
+        quantity: existing.quantity,
+        kind: "return",
+        actorUserId: actor.id,
+        fromHolderId: existing.fromUserId,
+        toHolderId: null,
+        reasonCode: existing.reasonCode ?? undefined,
+        note: existing.note,
+        refType: "stock_transfer",
+        refId: id,
+      });
+    }
+
     await tx.stockTransfer.update({
       where: { id },
       data: {
@@ -511,6 +663,44 @@ export async function confirmReturn(
       holderRev === fresh.revision && officeRev === fresh.revision;
 
     if (!finalize) return;
+
+    if (isQuantityReturnTransfer(existing)) {
+      if (!existing.typeId || !existing.quantity || !existing.fromUserId) {
+        throw errors.badRequest("Quantity return is missing type or amount");
+      }
+      await creditBalance(tx, {
+        typeId: existing.typeId,
+        holderUserId: null,
+        quantity: existing.quantity,
+        kind: "return",
+        actorUserId: actor.id,
+        fromHolderId: existing.fromUserId,
+        toHolderId: null,
+        reasonCode: existing.reasonCode ?? "return_to_office",
+        note: input.note?.trim() || existing.note,
+        refType: "stock_transfer",
+        refId: id,
+      });
+      await tx.stockTransfer.update({
+        where: { id },
+        data: {
+          status: "accepted",
+          confirmedRevision: fresh.revision,
+          respondedAt: new Date(),
+        },
+      });
+      await tx.stockTransferEvent.create({
+        data: {
+          transferId: id,
+          type: "completed",
+          actorUserId: actor.id,
+          revision: fresh.revision,
+          note: `Warehouse credited ${existing.quantity}× quantity return`,
+          payload: { quantity: existing.quantity, moved: existing.quantity },
+        },
+      });
+      return;
+    }
 
     const items = await tx.stockTransferItem.findMany({
       where: { transferId: id },
@@ -674,6 +864,29 @@ export async function cancelReturn(
   }
 
   await prisma.$transaction(async (tx) => {
+    // Pending quantity returns already debited the holder — restore on cancel.
+    if (
+      isQuantityReturnTransfer(existing) &&
+      existing.status === "pending" &&
+      existing.typeId &&
+      existing.quantity &&
+      existing.fromUserId
+    ) {
+      await creditBalance(tx, {
+        typeId: existing.typeId,
+        holderUserId: existing.fromUserId,
+        quantity: existing.quantity,
+        kind: "return",
+        actorUserId: actor.id,
+        fromHolderId: null,
+        toHolderId: existing.fromUserId,
+        reasonCode: "quantity_return_cancelled",
+        note: input.note?.trim() || "Quantity return cancelled — restored to holder",
+        refType: "stock_transfer",
+        refId: id,
+      });
+    }
+
     await tx.stockTransfer.update({
       where: { id },
       data: {

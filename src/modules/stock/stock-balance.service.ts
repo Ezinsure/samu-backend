@@ -16,8 +16,9 @@ export function scopeKeyForHolder(holderUserId: string | null | undefined): stri
 }
 
 export function isQuantityTracked(
-  type: Pick<StockItemType, "trackingMode">,
+  type: Pick<StockItemType, "trackingMode" | "key">,
 ): boolean {
+  if (type.key === "sim_4g") return true;
   return type.trackingMode === "quantity";
 }
 
