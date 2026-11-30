@@ -21,7 +21,9 @@ import type {
   ListUnitsQuery,
   PreviewIntakeInput,
   UpdateStockTypeInput,
+  UpdateStockUnitInput,
 } from "./stock.schemas.js";
+import { findUnitsOnOpenReturn } from "./stock-returns.service.js";
 
 type RequestMeta = { ip?: string; userAgent?: string };
 
@@ -997,6 +999,176 @@ export async function getUnit(id: string, actor: AuthUser) {
       },
     })),
   };
+}
+
+const METADATA_EDITABLE_STATUSES: StockUnitStatus[] = [
+  "in_warehouse",
+  "with_holder",
+  "returned_by_customer",
+];
+
+/**
+ * Admin correction of unit serial / attributes / condition / notes.
+ * Appends an `adjust` movement; does not rewrite transfer snapshots.
+ */
+export async function updateStockUnit(
+  id: string,
+  input: UpdateStockUnitInput,
+  actor: AuthUser,
+  meta?: RequestMeta,
+) {
+  requireAdmin(actor);
+
+  const unit = await prisma.stockUnit.findUnique({
+    where: { id },
+    include: {
+      type: true,
+      holder: { select: { id: true, name: true, email: true, role: true } },
+      intakeBatch: {
+        select: { id: true, label: true, receivedAt: true },
+      },
+    },
+  });
+  if (!unit) throw errors.notFound("Stock unit not found");
+
+  const changingIdentity =
+    input.serial !== undefined ||
+    input.attributes !== undefined ||
+    input.condition !== undefined;
+
+  if (changingIdentity) {
+    if (!METADATA_EDITABLE_STATUSES.includes(unit.status)) {
+      throw errors.badRequest(
+        `Serial, attributes, and condition can only be edited while the unit is in warehouse, with a holder, or returned by a customer (current: ${unit.status})`,
+      );
+    }
+
+    const [onOpenReturn, pendingAssignment] = await Promise.all([
+      findUnitsOnOpenReturn([id]),
+      prisma.stockTransferItem.findFirst({
+        where: {
+          unitId: id,
+          transfer: { kind: "assignment", status: "pending" },
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (onOpenReturn.length > 0) {
+      throw errors.conflict(
+        "This unit is on an open return application — finish or cancel that return before editing",
+      );
+    }
+    if (pendingAssignment || unit.status === "in_transit") {
+      throw errors.conflict(
+        "This unit is in transit on a pending assignment — wait for accept/decline before editing",
+      );
+    }
+  } else if (input.notes !== undefined) {
+    // Notes-only annotation is allowed in any status.
+  }
+
+  const changes: Record<string, { from: unknown; to: unknown }> = {};
+  const data: Prisma.StockUnitUpdateInput = {};
+
+  if (input.serial !== undefined) {
+    const nextSerial = normalizeSerial(input.serial);
+    if (nextSerial !== unit.serial) {
+      const clash = await prisma.stockUnit.findFirst({
+        where: {
+          typeId: unit.typeId,
+          serial: { equals: nextSerial, mode: "insensitive" },
+          NOT: { id: unit.id },
+        },
+        select: { id: true },
+      });
+      if (clash) {
+        throw errors.conflict(
+          `Serial ${nextSerial} already exists for ${unit.type.label}`,
+        );
+      }
+      changes.serial = { from: unit.serial, to: nextSerial };
+      data.serial = nextSerial;
+    }
+  }
+
+  if (input.attributes !== undefined) {
+    const nextAttrs =
+      input.attributes === null
+        ? null
+        : normalizeUnitAttributes(
+            unit.type.attributesSchema,
+            input.attributes,
+            "Unit edit",
+          );
+    const prevAttrs =
+      unit.attributes &&
+      typeof unit.attributes === "object" &&
+      !Array.isArray(unit.attributes)
+        ? (unit.attributes as Record<string, unknown>)
+        : null;
+    const prevJson = JSON.stringify(prevAttrs ?? {});
+    const nextJson = JSON.stringify(nextAttrs ?? {});
+    if (prevJson !== nextJson) {
+      changes.attributes = { from: prevAttrs, to: nextAttrs };
+      data.attributes =
+        nextAttrs === null
+          ? Prisma.DbNull
+          : (nextAttrs as Prisma.InputJsonValue);
+    }
+  }
+
+  if (input.condition !== undefined) {
+    const next = input.condition?.trim() || null;
+    if (next !== unit.condition) {
+      changes.condition = { from: unit.condition, to: next };
+      data.condition = next;
+    }
+  }
+
+  if (input.notes !== undefined) {
+    const next = input.notes?.trim() || null;
+    if (next !== unit.notes) {
+      changes.notes = { from: unit.notes, to: next };
+      data.notes = next;
+    }
+  }
+
+  if (Object.keys(changes).length === 0) {
+    throw errors.badRequest("No changes detected");
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.stockUnit.update({
+      where: { id: unit.id },
+      data,
+    });
+    await tx.stockMovement.create({
+      data: {
+        unitId: unit.id,
+        type: "adjust",
+        fromHolderId: unit.holderUserId,
+        toHolderId: unit.holderUserId,
+        actorUserId: actor.id,
+        reasonCode: input.reasonCode,
+        note: [
+          input.note.trim(),
+          `Changes: ${JSON.stringify(changes)}`,
+        ].join("\n"),
+      },
+    });
+  });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "stock.unit_update",
+    objectType: "stock_unit",
+    objectId: unit.id,
+    summary: `${actor.name} corrected ${unit.type.label} ${changes.serial ? `${unit.serial}→${changes.serial.to}` : unit.serial} (${input.reasonCode}).`,
+    ip: meta?.ip,
+    userAgent: meta?.userAgent,
+  });
+
+  return getUnit(unit.id, actor);
 }
 
 /** Counts for the signed-in holder's My stock page. */

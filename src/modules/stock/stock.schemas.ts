@@ -379,6 +379,35 @@ export const listFaultyQuerySchema = z.object({
   typeKey: z.string().trim().max(60).optional(),
 });
 
+/** Admin correction of unit metadata (serial, attributes, condition, notes). */
+export const updateStockUnitSchema = z
+  .object({
+    serial: serialSchema.optional(),
+    attributes: unitAttributesSchema.nullable().optional(),
+    condition: z.string().trim().max(80).nullable().optional(),
+    notes: z.string().trim().max(2000).nullable().optional(),
+    reasonCode: z.enum([
+      "intake_typo",
+      "data_correction",
+      "relabel",
+      "serial_replacement",
+    ]),
+    note: z.string().trim().min(3).max(2000),
+  })
+  .superRefine((value, ctx) => {
+    const hasField =
+      value.serial !== undefined ||
+      value.attributes !== undefined ||
+      value.condition !== undefined ||
+      value.notes !== undefined;
+    if (!hasField) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provide at least one field to update",
+      });
+    }
+  });
+
 export const confirmFaultySchema = z.object({
   unitIds: z.array(z.string().trim().min(1)).min(1).max(200),
   note: z.string().trim().max(2000).optional(),
@@ -414,3 +443,4 @@ export type CancelReturnInput = z.infer<typeof cancelReturnSchema>;
 export type ListFaultyQuery = z.infer<typeof listFaultyQuerySchema>;
 export type ConfirmFaultyInput = z.infer<typeof confirmFaultySchema>;
 export type DisposeFaultyInput = z.infer<typeof disposeFaultySchema>;
+export type UpdateStockUnitInput = z.infer<typeof updateStockUnitSchema>;
