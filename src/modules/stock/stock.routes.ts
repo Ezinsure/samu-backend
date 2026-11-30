@@ -29,6 +29,7 @@ import {
   respondTransferSchema,
   updateReturnSchema,
   updateStockTypeSchema,
+  updateStockUnitSchema,
 } from "./stock.schemas.js";
 import * as service from "./stock.service.js";
 import * as salesStock from "./stock-sales.service.js";
@@ -321,6 +322,28 @@ stockRouter.get("/units/:id", async (req, res, next) => {
     next(error);
   }
 });
+
+stockRouter.patch(
+  "/units/:id",
+  adminOnly,
+  requireWrite,
+  writeLimiter,
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = updateStockUnitSchema.parse(req.body);
+      const data = await service.updateStockUnit(
+        String(req.params.id),
+        body,
+        req.user,
+        meta(req),
+      );
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 stockRouter.post(
   "/intake/preview",
