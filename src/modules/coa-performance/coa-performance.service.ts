@@ -802,7 +802,8 @@ export async function createEntry(
     });
   }
 
-  // Internet variants: SIM may be free-text (quantity pool); routers still need stock pick.
+  // Internet variants: SIM may be free-text (quantity pool); routers need stock
+  // pick unless logged with a pre-system manual serial.
   if (metric.key === "internet_subscriptions" && resolvedVariantKey) {
     for (const [index, client] of normalized.entries()) {
       if (resolvedVariantKey === "sim") {
@@ -812,9 +813,21 @@ export async function createEntry(
           );
         }
       } else if (!client.stockUnitIds.length) {
-        throw errors.badRequest(
-          `Client ${index + 1}: pick the router serial from your stock`,
-        );
+        const routerSerial =
+          typeof client.data?.routerSerial === "string"
+            ? client.data.routerSerial.trim()
+            : "";
+        if (client.manualSerial) {
+          if (routerSerial.length < 3) {
+            throw errors.badRequest(
+              `Client ${index + 1}: enter the router serial manually`,
+            );
+          }
+        } else {
+          throw errors.badRequest(
+            `Client ${index + 1}: pick the router serial from your stock`,
+          );
+        }
       }
     }
   }
@@ -920,7 +933,7 @@ export async function createEntry(
             if (!units.some((u) => u.type.key === "sim_4g")) {
               throw errors.badRequest("SIM serial could not be bound from stock");
             }
-          } else {
+          } else if (!client.manualSerial) {
             assertUnitSetMatchesVariant(units, resolvedVariantKey);
           }
           const sim = units.find((u) => u.type.key === "sim_4g");

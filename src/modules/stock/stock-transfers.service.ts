@@ -764,6 +764,118 @@ export async function declineTransfer(
   );
 }
 
+/** Admin/Ops cancel of a pending warehouse assignment (before holder accepts). */
+export async function cancelAssignment(
+  id: string,
+  actor: AuthUser,
+  meta?: RequestMeta,
+  note?: string,
+) {
+  requireAdmin(actor);
+  const row = await loadTransferOrThrow(id);
+  if (row.kind !== "assignment") {
+    throw errors.badRequest("Only pending assignments can be cancelled here");
+  }
+  if (row.status !== "pending") {
+    throw errors.badRequest("Only pending assignments can be cancelled");
+  }
+
+  const cancelNote = note?.trim() || null;
+
+  await prisma.$transaction(async (tx) => {
+    if (row.quantity && row.typeId && row.items.length === 0) {
+      await releaseWarehouseReservation(tx, row.typeId, row.quantity);
+      await tx.stockBalanceMovement.create({
+        data: {
+          typeId: row.typeId,
+          quantity: row.quantity,
+          kind: "decline",
+          fromHolderId: null,
+          toHolderId: row.toUserId,
+          actorUserId: actor.id,
+          reasonCode: "assignment_cancelled",
+          note: cancelNote,
+          refType: "stock_transfer",
+          refId: row.id,
+        },
+      });
+    } else {
+      for (const item of row.items) {
+        const updated = await tx.stockUnit.updateMany({
+          where: {
+            id: item.unitId,
+            status: "in_transit",
+            holderUserId: row.toUserId,
+          },
+          data: {
+            status: "in_warehouse",
+            holderUserId: null,
+          },
+        });
+        if (updated.count !== 1) {
+          throw errors.conflict(
+            `Unit ${item.serialSnapshot} is no longer in transit; refresh and retry`,
+          );
+        }
+        await tx.stockTransferItem.update({
+          where: { id: item.id },
+          data: {
+            decision: "declined",
+            decisionNote: cancelNote ?? "Assignment cancelled by office",
+          },
+        });
+        await tx.stockMovement.create({
+          data: {
+            unitId: item.unitId,
+            type: "decline",
+            fromHolderId: row.toUserId,
+            toHolderId: null,
+            actorUserId: actor.id,
+            reasonCode: "assignment_cancelled",
+            note: cancelNote,
+            refType: "stock_transfer",
+            refId: row.id,
+          },
+        });
+      }
+    }
+
+    await tx.stockTransfer.update({
+      where: { id: row.id },
+      data: {
+        status: "cancelled",
+        respondedAt: new Date(),
+        note: cancelNote || row.note,
+      },
+    });
+    await tx.stockTransferEvent.create({
+      data: {
+        transferId: row.id,
+        type: "cancelled",
+        actorUserId: actor.id,
+        revision: row.revision,
+        note: cancelNote,
+        payload: {
+          itemCount: row.items.length || row.quantity || 0,
+          quantity: row.quantity ?? undefined,
+        },
+      },
+    });
+  });
+
+  const full = await loadTransferOrThrow(id);
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "stock.assignment_cancel",
+    objectType: "stock_transfer",
+    objectId: full.id,
+    summary: `${actor.name} cancelled pending assignment ${full.id}.`,
+    ip: meta?.ip,
+    userAgent: meta?.userAgent,
+  });
+  return toPublicTransfer(full);
+}
+
 export async function respondQuantityAssignment(
   id: string,
   input: RespondQuantityAssignmentInput,
