@@ -92,3 +92,17 @@ export const updateEvidenceClientSchema = z.object({
 export type UpdateEvidenceClientInput = z.infer<
   typeof updateEvidenceClientSchema
 >;
+
+export const adminEvidenceQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(5000).default(25),
+  month: monthSchema.optional(),
+  metricKey: z.string().trim().min(1).max(80).optional(),
+  variantKey: z.string().trim().min(1).max(40).optional(),
+  completionStatus: z.enum(["complete", "incomplete"]).optional(),
+  coaUserId: z.string().trim().min(1).optional(),
+  district: z.string().trim().min(1).max(80).optional(),
+  search: z.string().trim().max(120).optional(),
+});
+
+export type AdminEvidenceQuery = z.infer<typeof adminEvidenceQuerySchema>;

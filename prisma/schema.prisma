@@ -1124,6 +1124,7 @@ model CoaEvidenceClient {
 
   @@index([entryId])
   @@index([phone])
+  @@index([accountRef])
   @@index([variantKey])
   @@index([completionStatus])
   @@map("coa_evidence_clients")
