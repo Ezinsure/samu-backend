@@ -28,7 +28,22 @@ export const BROADCAST_PLACEHOLDERS = [
     label: "Working district",
     example: "Gasabo",
   },
-  { key: "month", label: "Campaign month", example: "2026-03" },
+  {
+    key: "current_date",
+    label: "Today’s date",
+    example: "1 December 2026",
+  },
+  { key: "month", label: "Campaign month (YYYY-MM)", example: "2026-11" },
+  {
+    key: "month_label",
+    label: "Campaign month (long)",
+    example: "November 2026",
+  },
+  {
+    key: "next_month_label",
+    label: "Following month (long)",
+    example: "December 2026",
+  },
   {
     key: "overall_percent",
     label: "Overall performance %",
@@ -52,7 +67,7 @@ export type BroadcastTemplateDef = {
   key: string;
   label: string;
   description: string;
-  category: "performance" | "general";
+  category: "performance" | "warning" | "general";
   suggestedAudience: (typeof AUDIENCE_PRESET_KEYS)[number];
   subject: string;
   body: string;
@@ -70,11 +85,11 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
       "Personalized monthly attainment email with overall %, targets met, and metric breakdown.",
     category: "performance",
     suggestedAudience: "active_coas",
-    subject: "Your SAMU performance for {month}",
+    subject: "Your SAMU performance for {month_label}",
     body: [
       "Hello {user_name},",
       "",
-      "Here is your SAMU performance summary for {month}.",
+      "Here is your SAMU performance summary for {month_label}.",
       "",
       "Overall attainment: {overall_percent}%",
       "Targets met: {metrics_met}/{metrics_total}",
@@ -84,6 +99,44 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
       "Open your dashboard: {dashboard_url}",
       "",
       "If you have questions, reply to your operations contact.",
+    ].join("\n"),
+  },
+  {
+    key: "non_performance_warning",
+    label: "Formal non-performance warning",
+    description:
+      "Solektra-style formal warning letter for COAs who failed to perform in the selected month.",
+    category: "warning",
+    suggestedAudience: "coa_zero_performance",
+    subject: "Formal warning for non-performance — {month_label}",
+    body: [
+      "SOLEKTRA RWANDA LTD",
+      "6th Floor, KABC Building",
+      "Kigali, Rwanda",
+      "",
+      "Date: {current_date}",
+      "",
+      "To: {user_name}",
+      "District: {working_district}",
+      "",
+      "Subject: FORMAL WARNING FOR NON-PERFORMANCE",
+      "",
+      "Dear {user_name},",
+      "",
+      "This letter serves as a formal warning regarding your failure to perform your assigned duties as a Community Opportunity Associate during {month_label}, as indicated in the performance report below:",
+      "",
+      "{performance_summary}",
+      "",
+      "Overall attainment: {overall_percent}%",
+      "Targets met: {metrics_met}/{metrics_total}",
+      "",
+      "You are required to resume your duties immediately and demonstrate commitment to your assigned responsibilities.",
+      "",
+      "Please note that your performance of {next_month_label} must meet the expected targets. Failure to improve may result in further disciplinary action.",
+      "",
+      "Sincerely,",
+      "",
+      "SOLEKTRA RWANDA LTD",
     ].join("\n"),
   },
   {
@@ -97,6 +150,46 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
     body: ["Hello {user_name},", "", ""].join("\n"),
   },
 ];
+
+function formatMonthLabel(month: string): string {
+  const [yRaw, mRaw] = month.split("-");
+  const y = Number(yRaw);
+  const m = Number(mRaw);
+  if (!y || !m) return month;
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-GB", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function formatNextMonthLabel(month: string): string {
+  const [yRaw, mRaw] = month.split("-");
+  const y = Number(yRaw);
+  const m = Number(mRaw);
+  if (!y || !m) return month;
+  return new Date(Date.UTC(y, m, 1)).toLocaleString("en-GB", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function formatCurrentDate(): string {
+  return new Date().toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
+
+function dateVars(month: string): Record<string, string> {
+  return {
+    current_date: formatCurrentDate(),
+    month_label: formatMonthLabel(month),
+    next_month_label: formatNextMonthLabel(month),
+  };
+}
 
 export const AUDIENCE_PRESETS: Array<{
   key: (typeof AUDIENCE_PRESET_KEYS)[number];
@@ -236,6 +329,7 @@ function varsFromReportRow(row: ReportRow, month: string): Record<string, string
     user_role: ROLE_LABELS.COMMUNITY_OPPORTUNITY_ASSOCIATE,
     working_district: row.coa.workingDistrict ?? "—",
     month,
+    ...dateVars(month),
     overall_percent: String(row.overallPercent),
     metrics_met: String(row.metricsMet),
     metrics_total: String(row.metricsTotal),
@@ -262,6 +356,7 @@ function varsFromUser(
     user_role: ROLE_LABELS[user.role] ?? user.role,
     working_district: user.workingDistrict ?? "—",
     month,
+    ...dateVars(month),
     overall_percent: "—",
     metrics_met: "—",
     metrics_total: "—",
