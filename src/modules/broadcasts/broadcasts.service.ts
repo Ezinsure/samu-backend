@@ -2,7 +2,8 @@ import type { Prisma, UserRole } from "@prisma/client";
 import { env } from "../../config/env.js";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
-import { sendMail, type MailMessage } from "../../lib/mailer.js";
+import { brandedTextEmail } from "../../lib/email-templates.js";
+import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff } from "../../lib/roles.js";
 import type { AuthUser } from "../../types/express.js";
@@ -259,14 +260,6 @@ function dashboardUrl() {
   return `${env.FRONTEND_ORIGIN.replace(/\/$/, "")}/performance`;
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
 function renderTemplate(
   template: string,
   vars: Record<string, string>,
@@ -275,32 +268,6 @@ function renderTemplate(
     const value = vars[key];
     return value != null ? value : `{${key}}`;
   });
-}
-
-function textToHtmlEmail(subject: string, bodyText: string, to: string): MailMessage {
-  const paragraphs = bodyText
-    .split(/\n{2,}/)
-    .map((block) => block.trim())
-    .filter(Boolean);
-  const htmlBody = paragraphs
-    .map((block) => {
-      const withBreaks = escapeHtml(block).replace(/\n/g, "<br/>");
-      return `<p style="margin:0 0 14px;line-height:1.55">${withBreaks}</p>`;
-    })
-    .join("");
-
-  const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#0f172a;background:#f8fafc;padding:24px">
-  <div style="background:#0b1f33;color:#fff;border-radius:12px 12px 0 0;padding:20px 24px">
-    <div style="font-size:13px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.8">Solektra</div>
-    <div style="font-size:22px;font-weight:700;margin-top:4px">SAMU</div>
-  </div>
-  <div style="background:#ffffff;border:1px solid #e2e8f0;border-top:0;border-radius:0 0 12px 12px;padding:24px">
-    ${htmlBody}
-    <p style="margin:24px 0 0;font-size:12px;color:#64748b">— Solektra / SAMU</p>
-  </div>
-</div>`;
-
-  return { to, subject, text: bodyText, html };
 }
 
 type Recipient = {
@@ -560,7 +527,12 @@ export async function previewBroadcast(
 
   const subject = renderTemplate(input.subject, recipient.vars);
   const body = renderTemplate(input.bodyTemplate, recipient.vars);
-  const mail = textToHtmlEmail(subject, body, recipient.email);
+  const mail = brandedTextEmail({
+    to: recipient.email,
+    subject,
+    bodyText: body,
+    eyebrow: "Official correspondence",
+  });
 
   return {
     recipient: {
@@ -800,11 +772,12 @@ export async function processCampaign(campaignId: string) {
             );
 
       try {
-        const mail = textToHtmlEmail(
-          delivery.subject,
-          body,
-          delivery.toEmail,
-        );
+        const mail = brandedTextEmail({
+          to: delivery.toEmail,
+          subject: delivery.subject,
+          bodyText: body,
+          eyebrow: "Official correspondence",
+        });
         const result = await sendMail(mail);
         if (!result.delivered) {
           await prisma.broadcastDelivery.update({
