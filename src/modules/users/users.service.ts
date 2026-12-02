@@ -1,9 +1,14 @@
-import { Prisma, type User } from "@prisma/client";
+import { Prisma, type User, type UserRole } from "@prisma/client";
 import { writeAuditLog } from "../../lib/audit.js";
 import { AppError, errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 import { hashPassword } from "../../lib/password.js";
 import { prisma } from "../../lib/prisma.js";
+import {
+  canManageUsers,
+  isAdmin,
+  OPS_CREATABLE_USER_ROLES,
+} from "../../lib/roles.js";
 import { generateOneTimeToken } from "../../lib/tokens.js";
 import type { AuthUser } from "../../types/express.js";
 import { initialsFromName } from "../auth/auth.service.js";
@@ -20,8 +25,28 @@ type RequestMeta = { ip?: string; userAgent?: string };
 /** Outcome of the set-password email sent on account creation. */
 export type InviteStatus = "none" | "sent" | "not_configured" | "failed";
 
-function requireAdmin(actor: AuthUser) {
-  if (actor.role !== "ADMIN") throw errors.forbidden("Only ADMIN can manage users");
+function requireUserManager(actor: AuthUser) {
+  if (!canManageUsers(actor.role)) {
+    throw errors.forbidden("Only Admin or Operations Manager can manage users");
+  }
+}
+
+/** Ops Manager may manage non-admin accounts only; never assign ADMIN. */
+function assertMayAssignRole(actor: AuthUser, role: UserRole) {
+  if (isAdmin(actor.role)) return;
+  if (role === "ADMIN") {
+    throw errors.forbidden("Operations Managers cannot create or promote Admin accounts");
+  }
+  if (!(OPS_CREATABLE_USER_ROLES as readonly string[]).includes(role)) {
+    throw errors.forbidden(`Operations Managers cannot assign role ${role}`);
+  }
+}
+
+function assertMayManageTarget(actor: AuthUser, target: Pick<User, "role">) {
+  if (isAdmin(actor.role)) return;
+  if (target.role === "ADMIN") {
+    throw errors.forbidden("Operations Managers cannot modify Admin accounts");
+  }
 }
 
 function maskNid(raw: string): string {
@@ -69,7 +94,7 @@ function revokeSessions(userId: string) {
 }
 
 export async function listUsers(query: UserListQuery, actor: AuthUser) {
-  requireAdmin(actor);
+  requireUserManager(actor);
 
   const where: Prisma.UserWhereInput = {};
   if (query.role) where.role = query.role;
@@ -105,7 +130,7 @@ export async function listUsers(query: UserListQuery, actor: AuthUser) {
 }
 
 export async function getUser(id: string, actor: AuthUser) {
-  requireAdmin(actor);
+  requireUserManager(actor);
   const user = await prisma.user.findUnique({
     where: { id },
     include: userRowInclude,
@@ -123,7 +148,8 @@ export async function createUser(
   actor: AuthUser,
   meta?: RequestMeta,
 ) {
-  requireAdmin(actor);
+  requireUserManager(actor);
+  assertMayAssignRole(actor, input.role);
   await assertEmailFree(input.email);
 
   const agentId = input.role === "AGENT" ? (input.agentId ?? null) : null;
@@ -185,12 +211,17 @@ export async function updateUser(
   actor: AuthUser,
   meta?: RequestMeta,
 ) {
-  requireAdmin(actor);
+  requireUserManager(actor);
   const target = await loadUser(id);
+  assertMayManageTarget(actor, target);
 
   const nextRole = input.role ?? target.role;
   const roleChanged = input.role !== undefined && input.role !== target.role;
   const statusChanged = input.status !== undefined && input.status !== target.status;
+
+  if (input.role !== undefined) {
+    assertMayAssignRole(actor, input.role);
+  }
 
   // An admin must not lock themselves out or strip their own privileges.
   if (id === actor.id && (roleChanged || statusChanged)) {
@@ -274,8 +305,9 @@ export async function setUserPassword(
   actor: AuthUser,
   meta?: RequestMeta,
 ) {
-  requireAdmin(actor);
+  requireUserManager(actor);
   const target = await loadUser(id);
+  assertMayManageTarget(actor, target);
   const passwordHash = await hashPassword(password);
   const now = new Date();
 
@@ -308,8 +340,9 @@ export async function sendUserResetLink(
   actor: AuthUser,
   meta?: RequestMeta,
 ): Promise<{ delivered: boolean }> {
-  requireAdmin(actor);
+  requireUserManager(actor);
   const target = await loadUser(id);
+  assertMayManageTarget(actor, target);
   if (target.status !== "active") {
     throw errors.badRequest("Only active accounts can receive a reset link");
   }
@@ -340,9 +373,10 @@ export async function sendUserResetLink(
  * reports…) are protected by foreign keys and must be deactivated instead.
  */
 export async function deleteUser(id: string, actor: AuthUser, meta?: RequestMeta) {
-  requireAdmin(actor);
+  requireUserManager(actor);
   if (id === actor.id) throw errors.badRequest("You cannot delete your own account");
   const target = await loadUser(id);
+  assertMayManageTarget(actor, target);
 
   try {
     await prisma.user.delete({ where: { id } });

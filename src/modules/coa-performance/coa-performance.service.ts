@@ -41,10 +41,27 @@ const ALLOWED_EVIDENCE_TYPES = new Set([
 
 const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;
 
-function canActAsCoa(role: AuthUser["role"]): boolean {
+/** COAs are scored against monthly targets. */
+function hasPerformanceTargets(role: AuthUser["role"]): boolean {
+  return role === "COMMUNITY_OPPORTUNITY_ASSOCIATE";
+}
+
+/** Office staff + COAs may log evidence (walk-ins at HQ). */
+function canLogPerformance(role: AuthUser["role"]): boolean {
   return (
-    role === "ADMIN" || role === "COMMUNITY_OPPORTUNITY_ASSOCIATE"
+    role === "ADMIN" ||
+    role === "OPERATIONS_MANAGER" ||
+    role === "COMMUNITY_OPPORTUNITY_ASSOCIATE"
   );
+}
+
+/** @deprecated Prefer canLogPerformance / hasPerformanceTargets. */
+function canActAsCoa(role: AuthUser["role"]): boolean {
+  return canLogPerformance(role);
+}
+
+function isHoStaff(role: AuthUser["role"]): boolean {
+  return role === "ADMIN" || role === "OPERATIONS_MANAGER";
 }
 
 function currentUtcMonth(): string {
@@ -175,22 +192,38 @@ async function progressForCoa(
 }
 
 export async function getMyProgress(viewer: AuthUser, month?: string) {
-  if (!canActAsCoa(viewer.role)) throw errors.forbidden();
+  if (!canLogPerformance(viewer.role)) throw errors.forbidden();
 
   const period =
     month && /^\d{4}-\d{2}$/.test(month) ? month : currentUtcMonth();
   const metrics = await listMetrics(viewer, { includeDisabled: false });
   const rows = await progressForCoa(viewer.id, period, metrics);
-  return { month: period, rows };
+
+  // Office staff log walk-ins without imihigo targets.
+  if (!hasPerformanceTargets(viewer.role)) {
+    return {
+      month: period,
+      officeMode: true as const,
+      rows: rows.map((row) => ({
+        ...row,
+        target: 0,
+        remaining: 0,
+        percent: 0,
+        met: false,
+      })),
+    };
+  }
+
+  return { month: period, officeMode: false as const, rows };
 }
 
-function assertAdmin(viewer: AuthUser) {
-  if (viewer.role !== "ADMIN") throw errors.forbidden();
+function assertHoStaff(viewer: AuthUser) {
+  if (!isHoStaff(viewer.role)) throw errors.forbidden();
 }
 
 /** Admin national board: every active COA vs shared enabled metrics for a month. */
 export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
-  assertAdmin(viewer);
+  assertHoStaff(viewer);
   const period =
     month && /^\d{4}-\d{2}$/.test(month) ? month : currentUtcMonth();
   const metrics = await listMetrics(viewer, { includeDisabled: false });
@@ -302,7 +335,7 @@ export async function getAdminCoaDetail(
   coaUserId: string,
   month?: string,
 ) {
-  assertAdmin(viewer);
+  assertHoStaff(viewer);
   const period =
     month && /^\d{4}-\d{2}$/.test(month) ? month : currentUtcMonth();
 

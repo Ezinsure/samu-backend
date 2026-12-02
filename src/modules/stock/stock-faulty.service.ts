@@ -17,8 +17,10 @@ const CONFIRMABLE: StockUnitStatus[] = [
 ];
 
 function requireAdmin(actor: AuthUser) {
-  if (actor.role !== "ADMIN") {
-    throw errors.forbidden("Only ADMIN can manage the faulty queue");
+  if (actor.role !== "ADMIN" && actor.role !== "OPERATIONS_MANAGER") {
+    throw errors.forbidden(
+      "Only Admin or Operations Manager can manage the faulty queue",
+    );
   }
 }
 

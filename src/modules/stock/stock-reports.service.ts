@@ -12,8 +12,10 @@ import type { AgingQuery, ExportQuery } from "./stock.schemas.js";
 type RequestMeta = { ip?: string; userAgent?: string };
 
 function requireAdmin(actor: AuthUser) {
-  if (actor.role !== "ADMIN") {
-    throw errors.forbidden("Only ADMIN can view stock reports");
+  if (actor.role !== "ADMIN" && actor.role !== "OPERATIONS_MANAGER") {
+    throw errors.forbidden(
+      "Only Admin or Operations Manager can view stock reports",
+    );
   }
 }
 

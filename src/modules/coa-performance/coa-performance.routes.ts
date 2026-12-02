@@ -49,7 +49,12 @@ const upload = multer({
   },
 });
 
-const ACTORS = ["ADMIN", "COMMUNITY_OPPORTUNITY_ASSOCIATE"] as const;
+const ACTORS = [
+  "ADMIN",
+  "OPERATIONS_MANAGER",
+  "COMMUNITY_OPPORTUNITY_ASSOCIATE",
+] as const;
+const HO_STAFF = ["ADMIN", "OPERATIONS_MANAGER"] as const;
 const FILE_VIEWERS = [
   "ADMIN",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
@@ -75,7 +80,7 @@ coaPerformanceRouter.get(
 
 coaPerformanceRouter.get(
   "/admin/report",
-  requireRoles("ADMIN"),
+  requireRoles(...HO_STAFF),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -91,7 +96,7 @@ coaPerformanceRouter.get(
 
 coaPerformanceRouter.get(
   "/admin/report.csv",
-  requireRoles("ADMIN"),
+  requireRoles(...HO_STAFF),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -113,7 +118,7 @@ coaPerformanceRouter.get(
 
 coaPerformanceRouter.get(
   "/admin/coas/:coaUserId",
-  requireRoles("ADMIN"),
+  requireRoles(...HO_STAFF),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();

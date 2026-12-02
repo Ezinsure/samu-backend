@@ -16,10 +16,10 @@ import {
   update,
 } from "./users.controller.js";
 
-/** User management is Admin-only, reads included. */
+/** User management: Admin + Operations Manager (Ops cannot create ADMINs). */
 export const usersRouter = Router();
 
-usersRouter.use(authenticate, requireRoles("ADMIN"));
+usersRouter.use(authenticate, requireRoles("ADMIN", "OPERATIONS_MANAGER"));
 
 const importUpload = multer({
   storage: multer.memoryStorage(),

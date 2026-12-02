@@ -12,9 +12,10 @@ const districtSchema = safeShortText(120, "District").min(2).nullable().optional
 /** Raw national ID digits; stored masked. Null clears. */
 const nidSchema = z.union([rwandaNidRequiredSchema, z.null()]).optional();
 
-/** Roles an admin may assign when creating/updating users (product surface). */
+/** Roles staff may assign when creating/updating users (product surface). */
 export const userRoleSchema = z.enum([
   "ADMIN",
+  "OPERATIONS_MANAGER",
   "TERRITORY_COORDINATOR",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
   "AGENT",
