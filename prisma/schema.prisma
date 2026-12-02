@@ -322,6 +322,8 @@ model User {
   /// Optional link for AGENT-role portal users (set when agent account is provisioned).
   agentId          String?    @unique @map("agent_id")
   lastLoginAt      DateTime?  @map("last_login_at")
+  /// Last authenticated API activity (throttled); better “last used” than lastLoginAt.
+  lastActiveAt     DateTime?  @map("last_active_at")
   createdAt        DateTime   @default(now()) @map("created_at")
   updatedAt        DateTime   @updatedAt @map("updated_at")
 
