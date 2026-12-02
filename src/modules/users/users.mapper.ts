@@ -37,6 +37,7 @@ export async function toUserRow(user: UserRow) {
     agentId: user.agentId,
     agentName: user.agent ? `${user.agent.name} (${user.agent.code})` : null,
     lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
+    lastActiveAt: user.lastActiveAt?.toISOString() ?? null,
     createdAt: user.createdAt.toISOString(),
   };
 }

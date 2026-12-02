@@ -155,7 +155,7 @@ export async function loginUser(
   const lastLoginAt = new Date();
   await prisma.user.update({
     where: { id: user.id },
-    data: { lastLoginAt },
+    data: { lastLoginAt, lastActiveAt: lastLoginAt },
   });
 
   await writeAuditLog({
