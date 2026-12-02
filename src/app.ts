@@ -36,6 +36,7 @@ import { coaPerformanceRouter } from "./modules/coa-performance/coa-performance.
 import { stockRouter } from "./modules/stock/stock.routes.js";
 import { partnersRouter } from "./modules/partners/partners.routes.js";
 import { staffFeedbackRouter } from "./modules/staff-feedback/staff-feedback.routes.js";
+import { broadcastsRouter } from "./modules/broadcasts/broadcasts.routes.js";
 
 /**
  * Builds the Express application (no listen).
@@ -102,6 +103,7 @@ export function createApp() {
   api.use("/stock", stockRouter);
   api.use("/partners", partnersRouter);
   api.use("/staff-feedback", staffFeedbackRouter);
+  api.use("/broadcasts", broadcastsRouter);
   api.use("/visit-coverage", visitCoverageRouter);
   app.use("/api/v1", api);
 

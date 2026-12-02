@@ -364,6 +364,8 @@ model User {
   partnerApplicantsLogged PartnerApplicant[]  @relation("PartnerApplicantLogger")
   partnerVerificationRuns PartnerVerificationRun[] @relation("PartnerVerificationRunActor")
   staffFeedbackAuthored   StaffFeedback[]     @relation("StaffFeedbackAuthor")
+  broadcastCampaignsCreated BroadcastCampaign[] @relation("BroadcastCampaignCreator")
+  broadcastDeliveries     BroadcastDelivery[] @relation("BroadcastDeliveryRecipient")
 
   @@index([role])
   @@index([status])
@@ -1492,4 +1494,75 @@ model PartnerVerificationRun {
   @@index([status])
   @@index([triggeredByUserId])
   @@map("partner_verification_runs")
+}
+
+enum BroadcastCampaignStatus {
+  draft
+  queued
+  processing
+  completed
+  failed
+  cancelled
+}
+
+enum BroadcastDeliveryStatus {
+  pending
+  sending
+  sent
+  failed
+  skipped
+}
+
+/// Scalable email/SMS campaign header (v1: personalized COA performance email).
+model BroadcastCampaign {
+  id              String                   @id @default(cuid())
+  createdByUserId String                   @map("created_by_user_id")
+  subject         String
+  templateKey     String                   @map("template_key")
+  /// Extension point: { roles: string[], status?: string, district?: string }
+  audienceFilter  Json                     @map("audience_filter")
+  month           String
+  status          BroadcastCampaignStatus  @default(draft)
+  totalRecipients Int                      @default(0) @map("total_recipients")
+  sentCount       Int                      @default(0) @map("sent_count")
+  failedCount     Int                      @default(0) @map("failed_count")
+  skippedCount    Int                      @default(0) @map("skipped_count")
+  startedAt       DateTime?                @map("started_at")
+  completedAt     DateTime?                @map("completed_at")
+  createdAt       DateTime                 @default(now()) @map("created_at")
+  updatedAt       DateTime                 @updatedAt @map("updated_at")
+
+  createdBy  User                 @relation("BroadcastCampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deliveries BroadcastDelivery[]
+
+  @@index([status, createdAt])
+  @@index([createdByUserId])
+  @@index([month])
+  @@map("broadcast_campaigns")
+}
+
+/// Per-recipient outbox row for broadcast campaigns (email first; SMS later).
+model BroadcastDelivery {
+  id           String                  @id @default(cuid())
+  campaignId   String                  @map("campaign_id")
+  toUserId     String                  @map("to_user_id")
+  toEmail      String                  @map("to_email")
+  channel      String                  @default("email")
+  subject      String
+  payload      Json
+  status       BroadcastDeliveryStatus @default(pending)
+  attempts     Int                     @default(0)
+  providerId   String?                 @map("provider_id")
+  errorMessage String?                 @map("error_message")
+  sentAt       DateTime?               @map("sent_at")
+  createdAt    DateTime                @default(now()) @map("created_at")
+  updatedAt    DateTime                @updatedAt @map("updated_at")
+
+  campaign BroadcastCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  toUser   User              @relation("BroadcastDeliveryRecipient", fields: [toUserId], references: [id], onDelete: Restrict)
+
+  @@index([campaignId, status])
+  @@index([toUserId])
+  @@index([status, createdAt])
+  @@map("broadcast_deliveries")
 }
