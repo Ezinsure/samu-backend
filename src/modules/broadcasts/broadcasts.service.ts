@@ -48,6 +48,56 @@ export const BROADCAST_PLACEHOLDERS = [
   },
 ] as const;
 
+export type BroadcastTemplateDef = {
+  key: string;
+  label: string;
+  description: string;
+  category: "performance" | "general";
+  suggestedAudience: (typeof AUDIENCE_PRESET_KEYS)[number];
+  subject: string;
+  body: string;
+};
+
+/**
+ * Extensible catalog of starter email templates.
+ * Add new entries here — `/broadcasts/meta` and the Compose UI pick them up automatically.
+ */
+export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
+  {
+    key: "monthly_coa_performance",
+    label: "Monthly COA performance",
+    description:
+      "Personalized monthly attainment email with overall %, targets met, and metric breakdown.",
+    category: "performance",
+    suggestedAudience: "active_coas",
+    subject: "Your SAMU performance for {month}",
+    body: [
+      "Hello {user_name},",
+      "",
+      "Here is your SAMU performance summary for {month}.",
+      "",
+      "Overall attainment: {overall_percent}%",
+      "Targets met: {metrics_met}/{metrics_total}",
+      "",
+      "{performance_summary}",
+      "",
+      "Open your dashboard: {dashboard_url}",
+      "",
+      "If you have questions, reply to your operations contact.",
+    ].join("\n"),
+  },
+  {
+    key: "blank_custom",
+    label: "Blank custom email",
+    description:
+      "Start from an empty draft. Insert placeholders as needed, then choose any audience.",
+    category: "general",
+    suggestedAudience: "selected_users",
+    subject: "Hello {user_name}",
+    body: ["Hello {user_name},", "", ""].join("\n"),
+  },
+];
+
 export const AUDIENCE_PRESETS: Array<{
   key: (typeof AUDIENCE_PRESET_KEYS)[number];
   label: string;
@@ -336,6 +386,7 @@ function toPublicCampaign(row: {
     subject: row.subject,
     bodyTemplate: row.bodyTemplate,
     templateKey: row.templateKey,
+    templateLabel: templateLabelFor(row.templateKey),
     audienceFilter: row.audienceFilter,
     month: row.month,
     status: row.status,
@@ -351,25 +402,25 @@ function toPublicCampaign(row: {
 }
 
 export function getBroadcastMeta() {
+  const defaultTemplate =
+    BROADCAST_TEMPLATES.find((t) => t.key === "monthly_coa_performance") ??
+    BROADCAST_TEMPLATES[0]!;
   return {
     placeholders: BROADCAST_PLACEHOLDERS,
     audiencePresets: AUDIENCE_PRESETS,
-    defaultSubject: "Hello {user_name} — your SAMU update for {month}",
-    defaultBody: [
-      "Hello {user_name},",
-      "",
-      "Here is your SAMU performance summary for {month}.",
-      "",
-      "Overall attainment: {overall_percent}%",
-      "Targets met: {metrics_met}/{metrics_total}",
-      "",
-      "{performance_summary}",
-      "",
-      "Open your dashboard: {dashboard_url}",
-      "",
-      "If you have questions, reply to your operations contact.",
-    ].join("\n"),
+    templates: BROADCAST_TEMPLATES,
+    defaultTemplateKey: defaultTemplate.key,
+    /** @deprecated prefer templates[] — kept for older clients */
+    defaultSubject: defaultTemplate.subject,
+    defaultBody: defaultTemplate.body,
   };
+}
+
+export function templateLabelFor(key: string): string {
+  return (
+    BROADCAST_TEMPLATES.find((t) => t.key === key)?.label ??
+    (key === "custom_draft" ? "Custom draft" : key.replace(/_/g, " "))
+  );
 }
 
 export async function resolveAudience(
@@ -452,7 +503,7 @@ export async function createBroadcast(
         createdByUserId: actor.id,
         subject: input.subject.trim(),
         bodyTemplate: input.bodyTemplate.trim(),
-        templateKey: input.templateKey ?? "custom_draft",
+        templateKey: input.templateKey ?? "monthly_coa_performance",
         audienceFilter: input.audienceFilter as Prisma.InputJsonValue,
         month: input.month,
         status: "queued",
