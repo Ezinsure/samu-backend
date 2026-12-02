@@ -1,56 +1,323 @@
 import type { Prisma, UserRole } from "@prisma/client";
 import { env } from "../../config/env.js";
-import { coaCollectivePerformanceEmail } from "../../lib/email-templates.js";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
-import { sendMail } from "../../lib/mailer.js";
+import { sendMail, type MailMessage } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff } from "../../lib/roles.js";
 import type { AuthUser } from "../../types/express.js";
 import { getAdminMonthReport } from "../coa-performance/coa-performance.service.js";
 import type {
+  AudienceFilterInput,
   CreateBroadcastInput,
   ListBroadcastsQuery,
+  ListDeliveriesQuery,
   PreviewBroadcastInput,
+  ResolveAudienceInput,
 } from "./broadcasts.schemas.js";
+import { AUDIENCE_PRESET_KEYS } from "./broadcasts.schemas.js";
 
 const BATCH_SIZE = 25;
-const TEMPLATE_KEY = "coa_collective_performance";
+
+export const BROADCAST_PLACEHOLDERS = [
+  { key: "user_name", label: "Recipient name", example: "Alice Uwase" },
+  { key: "user_email", label: "Recipient email", example: "alice@example.com" },
+  { key: "user_role", label: "Role label", example: "Community Opportunity Associate" },
+  {
+    key: "working_district",
+    label: "Working district",
+    example: "Gasabo",
+  },
+  { key: "month", label: "Campaign month", example: "2026-03" },
+  {
+    key: "overall_percent",
+    label: "Overall performance %",
+    example: "72",
+  },
+  { key: "metrics_met", label: "Targets met count", example: "4" },
+  { key: "metrics_total", label: "Targets total", example: "6" },
+  {
+    key: "performance_summary",
+    label: "Metric lines (actual/target)",
+    example: "BK accounts: 8/10 (80%)",
+  },
+  {
+    key: "dashboard_url",
+    label: "Performance dashboard link",
+    example: "https://app.example.com/performance",
+  },
+] as const;
+
+export const AUDIENCE_PRESETS: Array<{
+  key: (typeof AUDIENCE_PRESET_KEYS)[number];
+  label: string;
+  description: string;
+  needsMonth: boolean;
+  allowsUserPick: boolean;
+}> = [
+  {
+    key: "active_coas",
+    label: "All active COAs",
+    description: "Every active Community Opportunity Associate.",
+    needsMonth: false,
+    allowsUserPick: false,
+  },
+  {
+    key: "coa_zero_performance",
+    label: "COAs at 0% overall",
+    description: "Active COAs with 0% overall attainment for the selected month.",
+    needsMonth: true,
+    allowsUserPick: false,
+  },
+  {
+    key: "coa_at_risk",
+    label: "COAs at risk (<40%)",
+    description: "Active COAs under 40% overall for the selected month.",
+    needsMonth: true,
+    allowsUserPick: false,
+  },
+  {
+    key: "active_tcs",
+    label: "All active TCs",
+    description: "Every active Territory Coordinator.",
+    needsMonth: false,
+    allowsUserPick: false,
+  },
+  {
+    key: "all_active_users",
+    label: "All active staff",
+    description: "Every active SAMU user account (all roles).",
+    needsMonth: false,
+    allowsUserPick: false,
+  },
+  {
+    key: "selected_users",
+    label: "Selected users",
+    description: "Pick specific people from the directory.",
+    needsMonth: false,
+    allowsUserPick: true,
+  },
+];
+
+const ROLE_LABELS: Record<string, string> = {
+  ADMIN: "Administrator",
+  OPERATIONS_MANAGER: "Operations Manager",
+  MD_VIEWER: "MD Viewer",
+  TERRITORY_COORDINATOR: "Territory Coordinator",
+  COMMUNITY_OPPORTUNITY_ASSOCIATE: "Community Opportunity Associate",
+  AGENT: "Agent",
+};
 
 function assertHo(actor: AuthUser) {
   if (!isHoStaff(actor.role)) throw errors.forbidden();
-}
-
-function defaultSubject(month: string) {
-  return `Your SAMU performance for ${month}`;
 }
 
 function dashboardUrl() {
   return `${env.FRONTEND_ORIGIN.replace(/\/$/, "")}/performance`;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderTemplate(
+  template: string,
+  vars: Record<string, string>,
+): string {
+  return template.replace(/\{([a-z0-9_]+)\}/gi, (_match, key: string) => {
+    const value = vars[key];
+    return value != null ? value : `{${key}}`;
+  });
+}
+
+function textToHtmlEmail(subject: string, bodyText: string, to: string): MailMessage {
+  const paragraphs = bodyText
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+  const htmlBody = paragraphs
+    .map((block) => {
+      const withBreaks = escapeHtml(block).replace(/\n/g, "<br/>");
+      return `<p style="margin:0 0 14px;line-height:1.55">${withBreaks}</p>`;
+    })
+    .join("");
+
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#0f172a;background:#f8fafc;padding:24px">
+  <div style="background:#0b1f33;color:#fff;border-radius:12px 12px 0 0;padding:20px 24px">
+    <div style="font-size:13px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.8">Solektra</div>
+    <div style="font-size:22px;font-weight:700;margin-top:4px">SAMU</div>
+  </div>
+  <div style="background:#ffffff;border:1px solid #e2e8f0;border-top:0;border-radius:0 0 12px 12px;padding:24px">
+    ${htmlBody}
+    <p style="margin:24px 0 0;font-size:12px;color:#64748b">— Solektra / SAMU</p>
+  </div>
+</div>`;
+
+  return { to, subject, text: bodyText, html };
+}
+
+type Recipient = {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  workingDistrict?: string;
+  vars: Record<string, string>;
+};
+
 type ReportRow = Awaited<
   ReturnType<typeof getAdminMonthReport>
 >["rows"][number];
 
-function snapshotFromReportRow(row: ReportRow) {
+function varsFromReportRow(row: ReportRow, month: string): Record<string, string> {
+  const summary = row.progress
+    .map(
+      (p) =>
+        `${p.metric.label}: ${p.actual}/${p.target} (${p.percent}%)${p.met ? " ✓" : ""}`,
+    )
+    .join("\n");
   return {
-    overallPercent: row.overallPercent,
-    metricsMet: row.metricsMet,
-    metricsTotal: row.metricsTotal,
-    metrics: row.progress.map((p) => ({
-      label: p.metric.label,
-      actual: p.actual,
-      target: p.target,
-      percent: p.percent,
-      met: p.met,
-    })),
+    user_name: row.coa.name,
+    user_email: row.coa.email,
+    user_role: ROLE_LABELS.COMMUNITY_OPPORTUNITY_ASSOCIATE,
+    working_district: row.coa.workingDistrict ?? "—",
+    month,
+    overall_percent: String(row.overallPercent),
+    metrics_met: String(row.metricsMet),
+    metrics_total: String(row.metricsTotal),
+    performance_summary: summary || "No metrics configured.",
+    dashboard_url: dashboardUrl(),
   };
+}
+
+function varsFromUser(
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    workingDistrict: string | null;
+  },
+  month: string,
+  performance?: ReportRow,
+): Record<string, string> {
+  if (performance) return varsFromReportRow(performance, month);
+  return {
+    user_name: user.name,
+    user_email: user.email,
+    user_role: ROLE_LABELS[user.role] ?? user.role,
+    working_district: user.workingDistrict ?? "—",
+    month,
+    overall_percent: "—",
+    metrics_met: "—",
+    metrics_total: "—",
+    performance_summary: "Performance metrics are only available for COAs.",
+    dashboard_url: dashboardUrl(),
+  };
+}
+
+async function resolveRecipients(
+  actor: AuthUser,
+  month: string,
+  filter: AudienceFilterInput,
+): Promise<Recipient[]> {
+  const reportNeeded =
+    filter.preset === "active_coas" ||
+    filter.preset === "coa_zero_performance" ||
+    filter.preset === "coa_at_risk" ||
+    filter.preset === "selected_users";
+
+  const report = reportNeeded
+    ? await getAdminMonthReport(actor, month)
+    : null;
+  const reportById = new Map(
+    (report?.rows ?? []).map((row) => [row.coa.id, row] as const),
+  );
+
+  if (
+    filter.preset === "active_coas" ||
+    filter.preset === "coa_zero_performance" ||
+    filter.preset === "coa_at_risk"
+  ) {
+    let rows = report!.rows;
+    if (filter.preset === "coa_zero_performance") {
+      rows = rows.filter((r) => r.overallPercent === 0);
+    } else if (filter.preset === "coa_at_risk") {
+      rows = rows.filter((r) => r.overallPercent < 40);
+    }
+    return rows.map((row) => ({
+      id: row.coa.id,
+      name: row.coa.name,
+      email: row.coa.email,
+      role: "COMMUNITY_OPPORTUNITY_ASSOCIATE",
+      workingDistrict: row.coa.workingDistrict,
+      vars: varsFromReportRow(row, month),
+    }));
+  }
+
+  let roleFilter: UserRole[] | undefined;
+  if (filter.preset === "active_tcs") {
+    roleFilter = ["TERRITORY_COORDINATOR"];
+  } else if (filter.preset === "all_active_users") {
+    roleFilter = undefined;
+  } else if (filter.preset === "selected_users") {
+    const users = await prisma.user.findMany({
+      where: {
+        id: { in: filter.userIds ?? [] },
+        status: "active",
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        workingDistrict: true,
+      },
+      orderBy: { name: "asc" },
+    });
+    return users.map((u) => ({
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      workingDistrict: u.workingDistrict ?? undefined,
+      vars: varsFromUser(u, month, reportById.get(u.id)),
+    }));
+  }
+
+  const users = await prisma.user.findMany({
+    where: {
+      status: "active",
+      ...(roleFilter ? { role: { in: roleFilter } } : {}),
+    },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      workingDistrict: true,
+    },
+    orderBy: { name: "asc" },
+  });
+
+  return users.map((u) => ({
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    workingDistrict: u.workingDistrict ?? undefined,
+    vars: varsFromUser(u, month, reportById.get(u.id)),
+  }));
 }
 
 function toPublicCampaign(row: {
   id: string;
   subject: string;
+  bodyTemplate: string;
   templateKey: string;
   audienceFilter: Prisma.JsonValue;
   month: string;
@@ -67,6 +334,7 @@ function toPublicCampaign(row: {
   return {
     id: row.id,
     subject: row.subject,
+    bodyTemplate: row.bodyTemplate,
     templateKey: row.templateKey,
     audienceFilter: row.audienceFilter,
     month: row.month,
@@ -82,37 +350,85 @@ function toPublicCampaign(row: {
   };
 }
 
+export function getBroadcastMeta() {
+  return {
+    placeholders: BROADCAST_PLACEHOLDERS,
+    audiencePresets: AUDIENCE_PRESETS,
+    defaultSubject: "Hello {user_name} — your SAMU update for {month}",
+    defaultBody: [
+      "Hello {user_name},",
+      "",
+      "Here is your SAMU performance summary for {month}.",
+      "",
+      "Overall attainment: {overall_percent}%",
+      "Targets met: {metrics_met}/{metrics_total}",
+      "",
+      "{performance_summary}",
+      "",
+      "Open your dashboard: {dashboard_url}",
+      "",
+      "If you have questions, reply to your operations contact.",
+    ].join("\n"),
+  };
+}
+
+export async function resolveAudience(
+  input: ResolveAudienceInput,
+  actor: AuthUser,
+) {
+  assertHo(actor);
+  const recipients = await resolveRecipients(
+    actor,
+    input.month,
+    input.audienceFilter,
+  );
+  return {
+    count: recipients.length,
+    sample: recipients.slice(0, 8).map((r) => ({
+      id: r.id,
+      name: r.name,
+      email: r.email,
+      role: r.role,
+      workingDistrict: r.workingDistrict,
+    })),
+  };
+}
+
 export async function previewBroadcast(
   input: PreviewBroadcastInput,
   actor: AuthUser,
 ) {
   assertHo(actor);
-  const report = await getAdminMonthReport(actor, input.month);
-  const row = input.coaUserId
-    ? report.rows.find((r) => r.coa.id === input.coaUserId)
-    : report.rows[0];
-  if (!row) throw errors.badRequest("No active COA available to preview");
+  const filter: AudienceFilterInput = input.audienceFilter ?? {
+    preset: "active_coas",
+  };
+  const recipients = await resolveRecipients(actor, input.month, filter);
+  if (recipients.length === 0) {
+    throw errors.badRequest("No recipients match this audience");
+  }
 
-  const snapshot = snapshotFromReportRow(row);
-  const subject = input.subject?.trim() || defaultSubject(input.month);
-  const mail = coaCollectivePerformanceEmail({
-    to: row.coa.email,
-    name: row.coa.name,
-    month: input.month,
-    subject,
-    overallPercent: snapshot.overallPercent,
-    metricsMet: snapshot.metricsMet,
-    metricsTotal: snapshot.metricsTotal,
-    metrics: snapshot.metrics,
-    dashboardUrl: dashboardUrl(),
-  });
+  const recipient =
+    (input.previewUserId
+      ? recipients.find((r) => r.id === input.previewUserId)
+      : undefined) ?? recipients[0]!;
+
+  const subject = renderTemplate(input.subject, recipient.vars);
+  const body = renderTemplate(input.bodyTemplate, recipient.vars);
+  const mail = textToHtmlEmail(subject, body, recipient.email);
 
   return {
-    coa: row.coa,
+    recipient: {
+      id: recipient.id,
+      name: recipient.name,
+      email: recipient.email,
+      role: recipient.role,
+      workingDistrict: recipient.workingDistrict,
+    },
+    audienceCount: recipients.length,
     subject: mail.subject,
     text: mail.text,
     html: mail.html,
-    snapshot,
+    vars: recipient.vars,
   };
 }
 
@@ -121,49 +437,44 @@ export async function createBroadcast(
   actor: AuthUser,
 ) {
   assertHo(actor);
-  const report = await getAdminMonthReport(actor, input.month);
-  // v1 audience is active COAs from the admin month report (roles filter reserved).
-  void (input.audienceFilter.roles as UserRole[] | undefined);
-  let rows = report.rows;
-  if (input.audienceFilter.district) {
-    const district = input.audienceFilter.district.toLowerCase();
-    rows = rows.filter(
-      (r) => (r.coa.workingDistrict ?? "").toLowerCase() === district,
-    );
-  }
-  if (rows.length === 0) {
+  const recipients = await resolveRecipients(
+    actor,
+    input.month,
+    input.audienceFilter,
+  );
+  if (recipients.length === 0) {
     throw errors.badRequest("No recipients match this audience filter");
   }
-
-  const subject = input.subject?.trim() || defaultSubject(input.month);
 
   const campaign = await prisma.$transaction(async (tx) => {
     const created = await tx.broadcastCampaign.create({
       data: {
         createdByUserId: actor.id,
-        subject,
-        templateKey: input.templateKey ?? TEMPLATE_KEY,
+        subject: input.subject.trim(),
+        bodyTemplate: input.bodyTemplate.trim(),
+        templateKey: input.templateKey ?? "custom_draft",
         audienceFilter: input.audienceFilter as Prisma.InputJsonValue,
         month: input.month,
         status: "queued",
-        totalRecipients: rows.length,
+        totalRecipients: recipients.length,
       },
     });
 
-    for (const row of rows) {
-      const snapshot = snapshotFromReportRow(row);
+    for (const recipient of recipients) {
+      const subject = renderTemplate(input.subject, recipient.vars);
+      const body = renderTemplate(input.bodyTemplate, recipient.vars);
       await tx.broadcastDelivery.create({
         data: {
           campaignId: created.id,
-          toUserId: row.coa.id,
-          toEmail: row.coa.email,
+          toUserId: recipient.id,
+          toEmail: recipient.email,
           channel: "email",
           subject,
           payload: {
-            name: row.coa.name,
-            month: input.month,
-            ...snapshot,
-            dashboardUrl: dashboardUrl(),
+            vars: recipient.vars,
+            body,
+            recipientName: recipient.name,
+            recipientRole: recipient.role,
           } as Prisma.InputJsonValue,
           status: "pending",
         },
@@ -224,33 +535,75 @@ export async function getBroadcast(id: string, actor: AuthUser) {
     where: { id },
     include: {
       createdBy: { select: { id: true, name: true, email: true } },
-      deliveries: {
-        select: {
-          id: true,
-          toEmail: true,
-          status: true,
-          attempts: true,
-          errorMessage: true,
-          sentAt: true,
-          toUser: { select: { id: true, name: true } },
-        },
-        orderBy: { createdAt: "asc" },
-        take: 200,
-      },
     },
   });
   if (!row) throw errors.notFound("Campaign not found");
+  return toPublicCampaign(row);
+}
+
+export async function listDeliveries(
+  campaignId: string,
+  query: ListDeliveriesQuery,
+  actor: AuthUser,
+) {
+  assertHo(actor);
+  const campaign = await prisma.broadcastCampaign.findUnique({
+    where: { id: campaignId },
+    select: { id: true },
+  });
+  if (!campaign) throw errors.notFound("Campaign not found");
+
+  const where = { campaignId };
+  const [total, rows] = await Promise.all([
+    prisma.broadcastDelivery.count({ where }),
+    prisma.broadcastDelivery.findMany({
+      where,
+      select: {
+        id: true,
+        toEmail: true,
+        subject: true,
+        status: true,
+        attempts: true,
+        errorMessage: true,
+        sentAt: true,
+        payload: true,
+        toUser: { select: { id: true, name: true, role: true } },
+      },
+      orderBy: { createdAt: "asc" },
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
+  ]);
+
   return {
-    ...toPublicCampaign(row),
-    deliveries: row.deliveries.map((d) => ({
-      id: d.id,
-      toEmail: d.toEmail,
-      status: d.status,
-      attempts: d.attempts,
-      errorMessage: d.errorMessage ?? undefined,
-      sentAt: d.sentAt?.toISOString(),
-      toUser: d.toUser,
-    })),
+    data: rows.map((d) => {
+      const payload =
+        d.payload && typeof d.payload === "object" && !Array.isArray(d.payload)
+          ? (d.payload as Record<string, unknown>)
+          : {};
+      return {
+        id: d.id,
+        toEmail: d.toEmail,
+        subject: d.subject,
+        status: d.status,
+        attempts: d.attempts,
+        errorMessage: d.errorMessage ?? undefined,
+        sentAt: d.sentAt?.toISOString(),
+        toUser: d.toUser,
+        body:
+          typeof payload.body === "string" ? payload.body : undefined,
+        recipientRole:
+          typeof payload.recipientRole === "string"
+            ? payload.recipientRole
+            : d.toUser.role,
+      };
+    }),
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
   };
 }
 
@@ -286,34 +639,26 @@ export async function processCampaign(campaignId: string) {
         data: { status: "sending", attempts: { increment: 1 } },
       });
 
-      const payload = delivery.payload as {
-        name?: string;
-        month?: string;
-        overallPercent?: number;
-        metricsMet?: number;
-        metricsTotal?: number;
-        metrics?: Array<{
-          label: string;
-          actual: number;
-          target: number;
-          percent: number;
-          met: boolean;
-        }>;
-        dashboardUrl?: string;
-      };
+      const payload =
+        delivery.payload &&
+        typeof delivery.payload === "object" &&
+        !Array.isArray(delivery.payload)
+          ? (delivery.payload as Record<string, unknown>)
+          : {};
+      const body =
+        typeof payload.body === "string"
+          ? payload.body
+          : renderTemplate(
+              campaign.bodyTemplate,
+              (payload.vars as Record<string, string> | undefined) ?? {},
+            );
 
       try {
-        const mail = coaCollectivePerformanceEmail({
-          to: delivery.toEmail,
-          name: payload.name ?? "COA",
-          month: payload.month ?? campaign.month,
-          subject: delivery.subject,
-          overallPercent: payload.overallPercent ?? 0,
-          metricsMet: payload.metricsMet ?? 0,
-          metricsTotal: payload.metricsTotal ?? 0,
-          metrics: payload.metrics ?? [],
-          dashboardUrl: payload.dashboardUrl ?? dashboardUrl(),
-        });
+        const mail = textToHtmlEmail(
+          delivery.subject,
+          body,
+          delivery.toEmail,
+        );
         const result = await sendMail(mail);
         if (!result.delivered) {
           await prisma.broadcastDelivery.update({
@@ -370,4 +715,28 @@ export async function processCampaign(campaignId: string) {
   });
 
   logger.info({ campaignId, processed }, "Broadcast batch finished");
+}
+
+export async function listSelectableUsers(actor: AuthUser) {
+  assertHo(actor);
+  const rows = await prisma.user.findMany({
+    where: { status: "active" },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      workingDistrict: true,
+    },
+    orderBy: [{ role: "asc" }, { name: "asc" }],
+    take: 500,
+  });
+  return rows.map((u) => ({
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    roleLabel: ROLE_LABELS[u.role] ?? u.role,
+    workingDistrict: u.workingDistrict ?? undefined,
+  }));
 }
