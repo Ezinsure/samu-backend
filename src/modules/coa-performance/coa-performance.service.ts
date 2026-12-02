@@ -23,6 +23,7 @@ import { normalizeNidDigits } from "../../lib/field-validation.js";
 import {
   CLIENT_FIELD_REQUIREMENTS,
   CLIENT_GEO_REQUIREMENTS,
+  type AdminEvidenceQuery,
   type CreatePerformanceEntryInput,
   type UpdateEvidenceClientInput,
 } from "./coa-performance.schemas.js";
@@ -84,6 +85,35 @@ function monthBounds(month: string): { start: Date; end: Date } {
 function blankToNull(value?: string): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
+}
+
+async function assertAccountRefAvailable(
+  accountRef: string | null | undefined,
+  excludeClientId?: string,
+) {
+  const ref = blankToNull(accountRef ?? undefined);
+  if (!ref) return;
+  const existing = await prisma.coaEvidenceClient.findFirst({
+    where: {
+      accountRef: ref,
+      ...(excludeClientId ? { id: { not: excludeClientId } } : {}),
+    },
+    select: {
+      id: true,
+      fullName: true,
+      entry: {
+        select: {
+          month: true,
+          coaUser: { select: { name: true } },
+        },
+      },
+    },
+  });
+  if (existing) {
+    throw errors.conflict(
+      `Account number "${ref}" is already logged for ${existing.fullName} (${existing.entry.coaUser.name}, ${existing.entry.month})`,
+    );
+  }
 }
 
 async function progressForCoa(
@@ -832,6 +862,20 @@ export async function createEntry(
     }
   }
 
+  // Fail fast on duplicate BK account numbers before opening the transaction.
+  const seenRefs = new Set<string>();
+  for (const [index, client] of normalized.entries()) {
+    const ref = blankToNull(client.accountRef);
+    if (!ref) continue;
+    if (seenRefs.has(ref)) {
+      throw errors.badRequest(
+        `Client ${index + 1}: account number "${ref}" is duplicated in this submission`,
+      );
+    }
+    seenRefs.add(ref);
+    await assertAccountRefAvailable(ref);
+  }
+
   const entryId = await prisma.$transaction(async (tx) => {
     const created = await tx.coaPerformanceEntry.create({
       data: {
@@ -1189,6 +1233,10 @@ export async function updateEvidenceClient(
         : "incomplete"
       : row.completionStatus;
 
+  if (nextAccountRef && nextAccountRef !== row.accountRef) {
+    await assertAccountRefAvailable(nextAccountRef, clientId);
+  }
+
   const updated = await prisma.coaEvidenceClient.update({
     where: { id: clientId },
     data: {
@@ -1218,6 +1266,191 @@ export async function updateEvidenceClient(
         ? (updated.data as Record<string, unknown>)
         : undefined,
   };
+}
+
+export async function listAdminEvidence(
+  viewer: AuthUser,
+  query: AdminEvidenceQuery,
+) {
+  assertHoStaff(viewer);
+
+  const period =
+    query.month && /^\d{4}-\d{2}$/.test(query.month)
+      ? query.month
+      : currentUtcMonth();
+  const search = query.search?.trim();
+
+  const where: Prisma.CoaEvidenceClientWhereInput = {
+    entry: {
+      month: period,
+      ...(query.coaUserId ? { coaUserId: query.coaUserId } : {}),
+      ...(query.metricKey ? { metric: { key: query.metricKey } } : {}),
+      ...(query.district
+        ? {
+            coaUser: {
+              workingDistrict: {
+                equals: query.district,
+                mode: "insensitive",
+              },
+            },
+          }
+        : {}),
+    },
+    ...(query.variantKey ? { variantKey: query.variantKey } : {}),
+    ...(query.completionStatus
+      ? { completionStatus: query.completionStatus }
+      : {}),
+    ...(search
+      ? {
+          OR: [
+            { fullName: { contains: search, mode: "insensitive" } },
+            { phone: { contains: search, mode: "insensitive" } },
+            { email: { contains: search, mode: "insensitive" } },
+            { nidNumber: { contains: search, mode: "insensitive" } },
+            { accountRef: { contains: search, mode: "insensitive" } },
+            { simNumber: { contains: search, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+  };
+
+  const [total, rows] = await Promise.all([
+    prisma.coaEvidenceClient.count({ where }),
+    prisma.coaEvidenceClient.findMany({
+      where,
+      include: {
+        entry: {
+          include: {
+            metric: { select: { key: true, label: true } },
+            coaUser: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                workingDistrict: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: [{ createdAt: "desc" }],
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
+  ]);
+
+  return {
+    month: period,
+    data: rows.map((row) => {
+      const data =
+        row.data && typeof row.data === "object" && !Array.isArray(row.data)
+          ? (row.data as Record<string, unknown>)
+          : undefined;
+      const contractKeys: string[] = [];
+      if (data) {
+        for (const key of [
+          "clientSignedAgreement",
+          "routerContract",
+          "nationalIdDocument",
+        ]) {
+          const meta = data[key];
+          if (
+            meta &&
+            typeof meta === "object" &&
+            "storageKey" in meta &&
+            typeof (meta as { storageKey: unknown }).storageKey === "string"
+          ) {
+            contractKeys.push(
+              String((meta as { storageKey: string }).storageKey),
+            );
+          }
+        }
+      }
+      return {
+        id: row.id,
+        fullName: row.fullName,
+        phone: row.phone ?? undefined,
+        email: row.email ?? undefined,
+        nidNumber: row.nidNumber ?? undefined,
+        accountRef: row.accountRef ?? undefined,
+        simNumber: row.simNumber ?? undefined,
+        variantKey: row.variantKey ?? undefined,
+        completionStatus: row.completionStatus,
+        createdAt: row.createdAt.toISOString(),
+        metricKey: row.entry.metric.key,
+        metricLabel: row.entry.metric.label,
+        month: row.entry.month,
+        coa: {
+          id: row.entry.coaUser.id,
+          name: row.entry.coaUser.name,
+          email: row.entry.coaUser.email,
+          workingDistrict: row.entry.coaUser.workingDistrict ?? undefined,
+        },
+        district:
+          typeof data?.district === "string" ? data.district : undefined,
+        contractStorageKeys: contractKeys,
+        data,
+      };
+    }),
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
+  };
+}
+
+export function adminEvidenceToCsv(
+  rows: Awaited<ReturnType<typeof listAdminEvidence>>["data"],
+): string {
+  const header = [
+    "clientName",
+    "phone",
+    "email",
+    "nidNumber",
+    "accountRef",
+    "simNumber",
+    "completionStatus",
+    "metric",
+    "variant",
+    "coaName",
+    "coaEmail",
+    "coaDistrict",
+    "clientDistrict",
+    "month",
+    "createdAt",
+    "contractKeys",
+  ].join(",");
+
+  const escape = (value: string | number | undefined) => {
+    const raw = value == null ? "" : String(value);
+    if (/[",\n]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
+    return raw;
+  };
+
+  const lines = rows.map((row) =>
+    [
+      escape(row.fullName),
+      escape(row.phone),
+      escape(row.email),
+      escape(row.nidNumber),
+      escape(row.accountRef),
+      escape(row.simNumber),
+      escape(row.completionStatus),
+      escape(row.metricLabel),
+      escape(row.variantKey),
+      escape(row.coa.name),
+      escape(row.coa.email),
+      escape(row.coa.workingDistrict),
+      escape(row.district),
+      escape(row.month),
+      escape(row.createdAt),
+      escape(row.contractStorageKeys.join("|")),
+    ].join(","),
+  );
+
+  return `${header}\n${lines.join("\n")}\n`;
 }
 
 export async function deleteEntry(entryId: string, actor: AuthUser) {

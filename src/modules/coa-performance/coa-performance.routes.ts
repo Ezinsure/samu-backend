@@ -6,6 +6,7 @@ import { authenticate } from "../../middleware/authenticate.js";
 import { requireRoles, requireWrite } from "../../middleware/rbac.js";
 import { errors } from "../../lib/errors.js";
 import {
+  adminEvidenceQuerySchema,
   createPerformanceEntrySchema,
   monthSchema,
   updateEvidenceClientSchema,
@@ -130,6 +131,49 @@ coaPerformanceRouter.get(
         month,
       );
       res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+coaPerformanceRouter.get(
+  "/admin/evidence",
+  requireRoles(...HO_STAFF),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const query = adminEvidenceQuerySchema.parse(req.query);
+      const result = await service.listAdminEvidence(req.user, query);
+      res.json({
+        data: result.data,
+        meta: { ...result.meta, month: result.month },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+coaPerformanceRouter.get(
+  "/admin/evidence.csv",
+  requireRoles(...HO_STAFF),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const query = adminEvidenceQuerySchema.parse({
+        ...req.query,
+        page: 1,
+        pageSize: 5000,
+      });
+      const result = await service.listAdminEvidence(req.user, query);
+      const csv = service.adminEvidenceToCsv(result.data);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="coa-evidence-${result.month}.csv"`,
+      );
+      res.send(csv);
     } catch (error) {
       next(error);
     }
