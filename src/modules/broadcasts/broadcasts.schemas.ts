@@ -30,7 +30,12 @@ export const createBroadcastSchema = z.object({
   month: monthSchema,
   subject: z.string().trim().min(3).max(200),
   bodyTemplate: z.string().trim().min(10).max(20000),
-  templateKey: z.string().trim().min(1).max(80).default("custom_draft"),
+  templateKey: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .default("monthly_coa_performance"),
   audienceFilter: audienceFilterSchema,
   /** Sample user for validation only — ignored when sending. */
   previewUserId: z.string().trim().min(1).optional(),
