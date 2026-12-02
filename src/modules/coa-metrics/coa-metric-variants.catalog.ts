@@ -30,6 +30,8 @@ export type CoaVariantFieldDef = {
   /** Prefill from the signed-in user. */
   defaultFrom?: "actorName" | "actorDistrict";
   placeholder?: string;
+  /** Public URL for a blank/template PDF next to file uploads. */
+  templateUrl?: string;
 };
 
 export type CoaMetricVariantSeed = {
@@ -73,6 +75,14 @@ const ROUTER_FIELDS: CoaVariantFieldDef[] = [
     type: "text",
     required: true,
     placeholder: "Serial on the device",
+  },
+  {
+    key: "routerContract",
+    label: "Router contract",
+    type: "file",
+    required: true,
+    placeholder: "PDF or image of the signed router contract",
+    templateUrl: "/Updated%20HBB%20Contract.pdf",
   },
   {
     key: "gps",
@@ -129,7 +139,7 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
     key: "sim",
     label: "Mobile SIM internet",
     description:
-      "Partner activation for a normal 4G SIM — client name, phone, ID document, signed agreement, and SIM serial from stock.",
+      "Partner activation for a normal 4G SIM — client name, phone, ID document, SIM agreement, and SIM serial from stock.",
     sortOrder: 10,
     enabled: true,
     fieldSchema: [
@@ -156,10 +166,12 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
       },
       {
         key: "clientSignedAgreement",
-        label: "Client signed agreement",
+        label: "SIM agreement",
         type: "file",
         required: true,
-        placeholder: "PDF or image of the signed agreement",
+        placeholder: "PDF or image of the signed SIM agreement",
+        templateUrl:
+          "/4G%20SIM%20Card%20Usage%20Terms%20and%20Conditions_FN-1.pdf",
       },
       {
         key: "simNumber",
@@ -176,7 +188,7 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
     key: "router",
     label: "Router",
     description:
-      "Router activation (HBB or OBB) — customer, router serial, GPS, 4G number, and speed.",
+      "Router activation (HBB or OBB) — customer, router serial, signed contract, GPS, 4G number, and speed.",
     sortOrder: 20,
     enabled: true,
     fieldSchema: ROUTER_FIELDS,

@@ -687,6 +687,29 @@ stockRouter.post(
 );
 
 stockRouter.post(
+  "/transfers/:id/cancel-assignment",
+  adminOnly,
+  requireWrite,
+  writeLimiter,
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const note =
+        typeof req.body?.note === "string" ? req.body.note : undefined;
+      const data = await transfers.cancelAssignment(
+        String(req.params.id),
+        req.user,
+        meta(req),
+        note,
+      );
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+stockRouter.post(
   "/transfers/:id/respond",
   requireWrite,
   writeLimiter,

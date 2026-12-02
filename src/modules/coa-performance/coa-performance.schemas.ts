@@ -35,6 +35,11 @@ const clientRowBase = z.object({
    * SIM = 1× sim_4g; HBB/OBB = router_* + sim_4g.
    */
   stockUnitIds: z.array(z.string().trim().min(1)).max(5).optional(),
+  /**
+   * Pre-system / walk-in devices not in SAMU stock — store serial on evidence
+   * without binding or consuming a StockUnit.
+   */
+  manualSerial: z.boolean().optional(),
 });
 
 export const createPerformanceEntrySchema = z.object({

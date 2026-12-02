@@ -138,6 +138,7 @@ export type NormalizedClientRow = {
   gpsLng: number | null;
   gpsPhotoKey: string | null;
   stockUnitIds: string[];
+  manualSerial?: boolean;
 };
 
 type RawClientInput = {
@@ -153,6 +154,7 @@ type RawClientInput = {
   gpsLng?: number;
   gpsPhotoKey?: string;
   stockUnitIds?: string[];
+  manualSerial?: boolean;
 };
 
 /**
@@ -299,6 +301,11 @@ export function normalizeClientForVariant(
   }
 
   const stockUnitIds = [...new Set((input.stockUnitIds ?? []).map((id) => id.trim()).filter(Boolean))];
+  const manualSerial = input.manualSerial === true;
+
+  if (manualSerial && dataOut.routerSerial) {
+    dataOut.legacyManualSerial = true;
+  }
 
   return {
     fullName,
@@ -312,6 +319,7 @@ export function normalizeClientForVariant(
     gpsLat,
     gpsLng,
     gpsPhotoKey,
-    stockUnitIds,
+    stockUnitIds: manualSerial ? [] : stockUnitIds,
+    manualSerial,
   };
 }
