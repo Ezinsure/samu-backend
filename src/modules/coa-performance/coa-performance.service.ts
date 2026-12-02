@@ -104,14 +104,14 @@ async function assertAccountRefAvailable(
       entry: {
         select: {
           month: true,
-          coaUser: { select: { name: true } },
+          coa: { select: { name: true } },
         },
       },
     },
   });
   if (existing) {
     throw errors.conflict(
-      `Account number "${ref}" is already logged for ${existing.fullName} (${existing.entry.coaUser.name}, ${existing.entry.month})`,
+      `Account number "${ref}" is already logged for ${existing.fullName} (${existing.entry.coa.name}, ${existing.entry.month})`,
     );
   }
 }
@@ -865,7 +865,7 @@ export async function createEntry(
   // Fail fast on duplicate BK account numbers before opening the transaction.
   const seenRefs = new Set<string>();
   for (const [index, client] of normalized.entries()) {
-    const ref = blankToNull(client.accountRef);
+    const ref = blankToNull(client.accountRef ?? undefined);
     if (!ref) continue;
     if (seenRefs.has(ref)) {
       throw errors.badRequest(
@@ -1287,7 +1287,7 @@ export async function listAdminEvidence(
       ...(query.metricKey ? { metric: { key: query.metricKey } } : {}),
       ...(query.district
         ? {
-            coaUser: {
+            coa: {
               workingDistrict: {
                 equals: query.district,
                 mode: "insensitive",
@@ -1322,7 +1322,7 @@ export async function listAdminEvidence(
         entry: {
           include: {
             metric: { select: { key: true, label: true } },
-            coaUser: {
+            coa: {
               select: {
                 id: true,
                 name: true,
@@ -1381,10 +1381,10 @@ export async function listAdminEvidence(
         metricLabel: row.entry.metric.label,
         month: row.entry.month,
         coa: {
-          id: row.entry.coaUser.id,
-          name: row.entry.coaUser.name,
-          email: row.entry.coaUser.email,
-          workingDistrict: row.entry.coaUser.workingDistrict ?? undefined,
+          id: row.entry.coa.id,
+          name: row.entry.coa.name,
+          email: row.entry.coa.email,
+          workingDistrict: row.entry.coa.workingDistrict ?? undefined,
         },
         district:
           typeof data?.district === "string" ? data.district : undefined,
