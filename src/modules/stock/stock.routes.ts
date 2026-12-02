@@ -73,13 +73,13 @@ function meta(req: { ip?: string; get: (h: string) => string | undefined }) {
   return { ip: req.ip, userAgent: req.get("user-agent") ?? undefined };
 }
 
-const adminOnly = requireRoles("ADMIN");
+const adminOnly = requireRoles("ADMIN", "OPERATIONS_MANAGER");
 
 stockRouter.get("/overview", async (req, res, next) => {
   try {
     if (!req.user) throw errors.unauthorized();
     const data =
-      req.user.role === "ADMIN"
+      req.user.role === "ADMIN" || req.user.role === "OPERATIONS_MANAGER"
         ? await service.getOverview(req.user)
         : await service.getMyStockOverview(req.user);
     res.json({ data });
@@ -765,7 +765,9 @@ stockRouter.get("/balances", async (req, res, next) => {
 
     const rows = [];
     for (const type of types) {
-      if (mine || req.user.role !== "ADMIN") {
+      const isStockAdmin =
+        req.user.role === "ADMIN" || req.user.role === "OPERATIONS_MANAGER";
+      if (mine || !isStockAdmin) {
         const available = await getAvailableQuantity(
           prisma,
           type.id,
@@ -798,8 +800,13 @@ stockRouter.get("/balances", async (req, res, next) => {
       }
     }
 
-    // Admin overview of all holder balances when not mine-scoped.
-    if (req.user.role === "ADMIN" && !mine && !typeKey) {
+    // Admin/Ops overview of all holder balances when not mine-scoped.
+    if (
+      (req.user.role === "ADMIN" ||
+        req.user.role === "OPERATIONS_MANAGER") &&
+      !mine &&
+      !typeKey
+    ) {
       const all = await listBalancesForOverview();
       res.json({
         data: {

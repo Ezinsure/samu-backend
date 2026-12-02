@@ -6,8 +6,10 @@ import { formatAttributeLabel } from "./stock-attributes.js";
 import type { ListIntakeBatchesQuery } from "./stock.schemas.js";
 
 function requireAdmin(actor: AuthUser) {
-  if (actor.role !== "ADMIN") {
-    throw errors.forbidden("Only ADMIN can view intake batches");
+  if (actor.role !== "ADMIN" && actor.role !== "OPERATIONS_MANAGER") {
+    throw errors.forbidden(
+      "Only Admin or Operations Manager can view intake batches",
+    );
   }
 }
 

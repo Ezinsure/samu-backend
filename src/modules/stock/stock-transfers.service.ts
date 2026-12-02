@@ -40,7 +40,7 @@ const HOLDER_ROLES: UserRole[] = [
 ];
 
 export function isAdmin(actor: AuthUser) {
-  return actor.role === "ADMIN";
+  return actor.role === "ADMIN" || actor.role === "OPERATIONS_MANAGER";
 }
 
 export function isHolderRole(role: UserRole) {
@@ -48,12 +48,16 @@ export function isHolderRole(role: UserRole) {
 }
 
 function requireAdmin(actor: AuthUser) {
-  if (!isAdmin(actor)) throw errors.forbidden("Only ADMIN can assign stock");
+  if (!isAdmin(actor)) {
+    throw errors.forbidden("Only Admin or Operations Manager can assign stock");
+  }
 }
 
 export function requireStockAccess(actor: AuthUser) {
   if (!isAdmin(actor) && !isHolderRole(actor.role)) {
-    throw errors.forbidden("Stock access is limited to Admin, TC, and COA");
+    throw errors.forbidden(
+      "Stock access is limited to Admin, Operations Manager, TC, and COA",
+    );
   }
 }
 

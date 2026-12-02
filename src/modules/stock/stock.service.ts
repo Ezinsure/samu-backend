@@ -33,8 +33,8 @@ const HOLDER_ROLES = [
 ] as const;
 
 function requireAdmin(actor: AuthUser) {
-  if (actor.role !== "ADMIN") {
-    throw errors.forbidden("Only ADMIN can manage inventory");
+  if (actor.role !== "ADMIN" && actor.role !== "OPERATIONS_MANAGER") {
+    throw errors.forbidden("Only Admin or Operations Manager can manage inventory");
   }
 }
 
@@ -43,9 +43,19 @@ function isHolder(actor: AuthUser) {
 }
 
 function requireStockAccess(actor: AuthUser) {
-  if (actor.role !== "ADMIN" && !isHolder(actor)) {
-    throw errors.forbidden("Stock access is limited to Admin, TC, and COA");
+  if (
+    actor.role !== "ADMIN" &&
+    actor.role !== "OPERATIONS_MANAGER" &&
+    !isHolder(actor)
+  ) {
+    throw errors.forbidden(
+      "Stock access is limited to Admin, Operations Manager, TC, and COA",
+    );
   }
+}
+
+function isInventoryAdmin(actor: AuthUser) {
+  return actor.role === "ADMIN" || actor.role === "OPERATIONS_MANAGER";
 }
 
 function normalizeSerial(raw: string): string {
@@ -802,8 +812,8 @@ export async function intakeUnits(
 }
 
 function mineStockWhere(actor: AuthUser): Prisma.StockUnitWhereInput {
-  if (actor.role === "ADMIN") {
-    // Unassigned warehouse stock OR held by this admin — not other TCs/COAs.
+  if (actor.role === "ADMIN" || actor.role === "OPERATIONS_MANAGER") {
+    // Unassigned warehouse stock OR held by this HO staff — not other TCs/COAs.
     return {
       OR: [{ holderUserId: null }, { holderUserId: actor.id }],
     };
@@ -829,7 +839,7 @@ export async function listUnits(query: ListUnitsQuery, actor: AuthUser) {
     ];
   }
 
-  if (query.mine || actor.role !== "ADMIN") {
+  if (query.mine || !isInventoryAdmin(actor)) {
     Object.assign(where, mineStockWhere(actor));
   } else if (query.holderUserId) {
     where.holderUserId = query.holderUserId;
@@ -887,7 +897,7 @@ export async function getUnit(id: string, actor: AuthUser) {
     },
   });
   if (!unit) throw errors.notFound("Stock unit not found");
-  if (actor.role !== "ADMIN" && unit.holderUserId !== actor.id) {
+  if (!isInventoryAdmin(actor) && unit.holderUserId !== actor.id) {
     throw errors.forbidden("You can only view units assigned to you");
   }
 
