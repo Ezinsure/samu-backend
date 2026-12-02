@@ -3,6 +3,7 @@ import { env } from "../../config/env.js";
 import { writeAuditLog } from "../../lib/audit.js";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
+import { stockReturnSubmittedEmail } from "../../lib/email-templates.js";
 import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
@@ -242,30 +243,17 @@ export async function createReturn(
 
   if (status === "pending") {
     try {
-      await sendMail({
-        to: office.email,
-        subject: `SAMU: return application from ${holder.name}`,
-        text: [
-          `Hello ${office.name},`,
-          "",
-          `${holder.name} submitted a return of ${full.items.length} device(s).`,
-          `Devices: ${summarizeTypes(full.items)}`,
-          `Reason: ${input.reasonCode}`,
-          input.note ? `Note: ${input.note}` : null,
-          "",
-          `Review: ${env.FRONTEND_ORIGIN}/inventory/returns/${full.id}`,
-          "",
-          "— Solektra / SAMU",
-        ]
-          .filter((line) => line !== null)
-          .join("\n"),
-        html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a">
-  <h2>SAMU return application</h2>
-  <p><strong>${holder.name}</strong> submitted <strong>${full.items.length}</strong> device(s) for return.</p>
-  <p>Devices: ${summarizeTypes(full.items)}<br/>Reason: ${input.reasonCode}</p>
-  <p><a href="${env.FRONTEND_ORIGIN}/inventory/returns/${full.id}">Review return</a></p>
-</div>`,
-      });
+      await sendMail(
+        stockReturnSubmittedEmail({
+          to: office.email,
+          officeName: office.name,
+          holderName: holder.name,
+          itemSummary: summarizeTypes(full.items),
+          reasonCode: input.reasonCode,
+          note: input.note,
+          reviewUrl: `${env.FRONTEND_ORIGIN}/inventory/returns/${full.id}`,
+        }),
+      );
     } catch (error) {
       logger.warn(
         { err: error, transferId: full.id },
@@ -517,23 +505,17 @@ export async function createQuantityReturn(
 
   if (status === "pending") {
     try {
-      await sendMail({
-        to: office.email,
-        subject: `SAMU: SIM quantity return from ${actor.name}`,
-        text: [
-          `Hello ${office.name},`,
-          "",
-          `${actor.name} submitted a quantity return of ${input.quantity}× ${type.label}.`,
-          `Reason: ${input.reasonCode}`,
-          `Review: ${env.FRONTEND_ORIGIN}/inventory/returns/${full.id}`,
-        ].join("\n"),
-        html: `
-  <p>Hello ${office.name},</p>
-  <p><strong>${actor.name}</strong> submitted <strong>${input.quantity}× ${type.label}</strong> for return.</p>
-  <p>Reason: ${input.reasonCode}</p>
-  <p><a href="${env.FRONTEND_ORIGIN}/inventory/returns/${full.id}">Review return</a></p>
-`,
-      });
+      await sendMail(
+        stockReturnSubmittedEmail({
+          to: office.email,
+          officeName: office.name,
+          holderName: actor.name,
+          itemSummary: `${input.quantity}× ${type.label}`,
+          reasonCode: input.reasonCode,
+          reviewUrl: `${env.FRONTEND_ORIGIN}/inventory/returns/${full.id}`,
+          quantityLabel: `${input.quantity}× ${type.label}`,
+        }),
+      );
     } catch (err) {
       logger.warn({ err, transferId: full.id }, "Failed to email office about quantity return");
     }

@@ -3,6 +3,7 @@ import { env } from "../../config/env.js";
 import { writeAuditLog } from "../../lib/audit.js";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
+import { stockDigestEmail } from "../../lib/email-templates.js";
 import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
@@ -833,17 +834,46 @@ export async function sendStockDigest(
     "— Solektra / SAMU",
   ].join("\n");
 
+  const subject = `SAMU stock digest — ${workspace.discrepancies.total} discrepancies, ${workspace.lowStockCount} low-stock`;
+  const summaryRows = [
+    { label: "Total units", value: String(workspace.total) },
+    { label: "In warehouse", value: String(workspace.byStatus.in_warehouse) },
+    { label: "In transit", value: String(workspace.byStatus.in_transit) },
+    { label: "With holders", value: String(workspace.byStatus.with_holder) },
+    { label: "Aging (≥30 days)", value: String(workspace.agingCount) },
+    { label: "Low-stock types", value: String(workspace.lowStockCount) },
+    { label: "Discrepancies", value: String(workspace.discrepancies.total) },
+    {
+      label: "Open returns",
+      value: String(workspace.discrepancies.openReturns),
+    },
+    {
+      label: "Declined assignments",
+      value: String(workspace.discrepancies.declinedAssignments),
+    },
+    {
+      label: "Flagged items",
+      value: String(workspace.discrepancies.flaggedItems),
+    },
+    {
+      label: "Damaged units",
+      value: String(workspace.discrepancies.damagedUnits),
+    },
+  ];
+
   let delivered = 0;
   for (const admin of admins) {
     try {
-      const result = await sendMail({
-        to: admin.email,
-        subject: `SAMU stock digest — ${workspace.discrepancies.total} discrepancies, ${workspace.lowStockCount} low-stock`,
-        text,
-        html: `<pre style="font-family:Arial,sans-serif;white-space:pre-wrap">${text
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")}</pre>`,
-      });
+      const result = await sendMail(
+        stockDigestEmail({
+          to: admin.email,
+          adminName: admin.name,
+          subject,
+          textBody: text,
+          reportsUrl: `${env.FRONTEND_ORIGIN}/inventory/reports`,
+          summaryRows,
+        }),
+      );
       if (result.delivered) delivered += 1;
     } catch (error) {
       logger.warn(
