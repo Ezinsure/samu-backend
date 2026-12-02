@@ -153,6 +153,18 @@ enum FeedbackStatus {
   resolved
 }
 
+enum StaffFeedbackCategory {
+  issue
+  suggestion
+  other
+}
+
+enum StaffFeedbackStatus {
+  open
+  acknowledged
+  closed
+}
+
 enum VisitValidation {
   accepted
   flagged
@@ -351,6 +363,7 @@ model User {
   stockIntakeBatchesCreated StockIntakeBatch[] @relation("StockIntakeBatchCreator")
   partnerApplicantsLogged PartnerApplicant[]  @relation("PartnerApplicantLogger")
   partnerVerificationRuns PartnerVerificationRun[] @relation("PartnerVerificationRunActor")
+  staffFeedbackAuthored   StaffFeedback[]     @relation("StaffFeedbackAuthor")
 
   @@index([role])
   @@index([status])
@@ -758,6 +771,26 @@ model CommunityFeedback {
   @@index([leadId])
   @@index([updatedAt])
   @@map("community_feedback")
+}
+
+/// Internal product feedback from any staff user (separate from community feedback).
+model StaffFeedback {
+  id           String               @id @default(cuid())
+  authorUserId String               @map("author_user_id")
+  category     StaffFeedbackCategory
+  subject      String
+  body         String
+  status       StaffFeedbackStatus  @default(open)
+  createdAt    DateTime             @default(now()) @map("created_at")
+  updatedAt    DateTime             @updatedAt @map("updated_at")
+
+  author User @relation("StaffFeedbackAuthor", fields: [authorUserId], references: [id], onDelete: Restrict)
+
+  @@index([authorUserId])
+  @@index([category])
+  @@index([status])
+  @@index([createdAt])
+  @@map("staff_feedback")
 }
 
 /// Field visit captured by a TC (or Admin) at an agent's registered location.
