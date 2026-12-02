@@ -33,12 +33,26 @@ export const rwandaNidRequiredSchema = rwandaNidSchema.refine(
   { message: "National ID must be exactly 16 digits" },
 );
 
+const RWANDA_MOBILE_HINT = "Enter 10 digits starting with 07";
+
 export const rwandaMobileSchema = z
   .string()
   .trim()
   .transform(normalizeRwandaMobile)
-  .refine((v) => /^07\d{8}$/.test(v), {
-    message: "Phone must be a Rwandan mobile number starting with 07",
+  .superRefine((v, ctx) => {
+    if (!/^07/.test(v) && !/^7\d{0,8}$/.test(v)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Phone must start with 07",
+      });
+      return;
+    }
+    if (!/^07\d{8}$/.test(v)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Phone must be exactly 10 digits (07XXXXXXXX)",
+      });
+    }
   });
 
 /** Optional mobile: empty/null → null; otherwise same as rwandaMobileSchema. */
@@ -49,8 +63,21 @@ export const rwandaMobileOptionalSchema = z
     const trimmed = String(v).trim();
     return trimmed === "" ? null : normalizeRwandaMobile(trimmed);
   })
-  .refine((v) => v === null || /^07\d{8}$/.test(v), {
-    message: "Phone must be a Rwandan mobile number starting with 07",
+  .superRefine((v, ctx) => {
+    if (v === null) return;
+    if (!/^07/.test(v) && !/^7\d{0,8}$/.test(v)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Phone must start with 07",
+      });
+      return;
+    }
+    if (!/^07\d{8}$/.test(v)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: RWANDA_MOBILE_HINT,
+      });
+    }
   });
 
 /** Loose client/evidence phone — length only, no Rwanda format. */
