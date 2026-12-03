@@ -18,6 +18,7 @@ import {
   disposeFaultySchema,
   exportQuerySchema,
   salesReportQuerySchema,
+  holderUnitsQuerySchema,
   intakeUnitsSchema,
   listAvailableUnitsQuerySchema,
   listFaultyQuerySchema,
@@ -229,6 +230,18 @@ stockRouter.get("/holders", adminOnly, async (req, res, next) => {
   try {
     if (!req.user) throw errors.unauthorized();
     const data = await transfers.listAssignableHolders(req.user);
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+stockRouter.get("/holders/:userId/units", adminOnly, async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const userId = String(req.params.userId ?? "");
+    const query = holderUnitsQuerySchema.parse(req.query);
+    const data = await transfers.listHolderUnits(req.user, userId, query);
     res.json({ data });
   } catch (error) {
     next(error);

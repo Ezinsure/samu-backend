@@ -12,6 +12,7 @@ import { logger } from "../../lib/logger.js";
 import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
+import { formatAttributeLabel } from "./stock-attributes.js";
 import {
   creditBalance,
   debitBalance,
@@ -22,6 +23,7 @@ import {
 import type {
   CreateAssignmentInput,
   DeclineTransferInput,
+  HolderUnitsQuery,
   ListTransfersQuery,
   PreviewAssignmentInput,
   RespondQuantityAssignmentInput,
@@ -1165,11 +1167,7 @@ export async function getHolderBreakdown(actor: AuthUser) {
   const holders = await prisma.user.findMany({
     where: {
       role: { in: HOLDER_ROLES },
-      OR: [
-        { stockUnitsHeld: { some: {} } },
-        { stockBalancesHeld: { some: { quantity: { gt: 0 } } } },
-        { stockTransfersTo: { some: { status: "pending", kind: "assignment" } } },
-      ],
+      status: "active",
     },
     select: {
       id: true,
@@ -1181,9 +1179,26 @@ export async function getHolderBreakdown(actor: AuthUser) {
     orderBy: [{ name: "asc" }],
   });
 
+  const holderIds = holders.map((h) => h.id);
+  const types = await prisma.stockItemType.findMany({
+    where: { enabled: true },
+    select: {
+      id: true,
+      key: true,
+      label: true,
+      trackingMode: true,
+      sortOrder: true,
+    },
+    orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+  });
+  const typeById = new Map(types.map((t) => [t.id, t]));
+
   const grouped = await prisma.stockUnit.groupBy({
-    by: ["holderUserId", "status"],
-    where: { holderUserId: { in: holders.map((h) => h.id) } },
+    by: ["holderUserId", "status", "typeId"],
+    where: {
+      holderUserId: { in: holderIds },
+      status: { in: ["with_holder", "in_transit"] },
+    },
     _count: { _all: true },
   });
 
@@ -1192,7 +1207,7 @@ export async function getHolderBreakdown(actor: AuthUser) {
     where: {
       kind: "assignment",
       status: "pending",
-      toUserId: { in: holders.map((h) => h.id) },
+      toUserId: { in: holderIds },
     },
     _count: { _all: true },
   });
@@ -1202,20 +1217,12 @@ export async function getHolderBreakdown(actor: AuthUser) {
 
   const qtyBalances = await prisma.stockBalance.findMany({
     where: {
-      holderUserId: { in: holders.map((h) => h.id) },
+      holderUserId: { in: holderIds },
       quantity: { gt: 0 },
       type: { trackingMode: "quantity" },
     },
-    select: { holderUserId: true, quantity: true },
+    select: { holderUserId: true, typeId: true, quantity: true },
   });
-  const qtyHeldByUser = new Map<string, number>();
-  for (const bal of qtyBalances) {
-    if (!bal.holderUserId) continue;
-    qtyHeldByUser.set(
-      bal.holderUserId,
-      (qtyHeldByUser.get(bal.holderUserId) ?? 0) + bal.quantity,
-    );
-  }
 
   // Pending quantity assignments are reserved at warehouse, not yet on the
   // holder — surface them via pendingAssignments + optional in_transit note.
@@ -1223,30 +1230,83 @@ export async function getHolderBreakdown(actor: AuthUser) {
     where: {
       kind: "assignment",
       status: "pending",
-      toUserId: { in: holders.map((h) => h.id) },
+      toUserId: { in: holderIds },
       quantity: { not: null },
       typeId: { not: null },
     },
-    select: { toUserId: true, quantity: true },
+    select: { toUserId: true, typeId: true, quantity: true },
   });
-  const pendingQtyByUser = new Map<string, number>();
-  for (const row of pendingQty) {
-    pendingQtyByUser.set(
-      row.toUserId,
-      (pendingQtyByUser.get(row.toUserId) ?? 0) + (row.quantity ?? 0),
-    );
-  }
+
+  type TypeCounts = {
+    typeKey: string;
+    typeLabel: string;
+    trackingMode: "serialized" | "quantity";
+    withHolder: number;
+    inTransit: number;
+  };
 
   return holders.map((holder) => {
-    const byStatus: Record<string, number> = {};
+    const byTypeMap = new Map<string, TypeCounts>();
+    const ensureType = (typeId: string) => {
+      const type = typeById.get(typeId);
+      if (!type) return null;
+      let row = byTypeMap.get(type.key);
+      if (!row) {
+        row = {
+          typeKey: type.key,
+          typeLabel: type.label,
+          trackingMode: type.trackingMode,
+          withHolder: 0,
+          inTransit: 0,
+        };
+        byTypeMap.set(type.key, row);
+      }
+      return row;
+    };
+
+    const byStatus: Record<string, number> = {
+      with_holder: 0,
+      in_transit: 0,
+      sold: 0,
+      returned_by_customer: 0,
+      damaged: 0,
+    };
+
     for (const row of grouped) {
       if (row.holderUserId !== holder.id) continue;
-      byStatus[row.status] = row._count._all;
+      const typeRow = ensureType(row.typeId);
+      if (!typeRow) continue;
+      if (row.status === "with_holder") {
+        typeRow.withHolder += row._count._all;
+        byStatus.with_holder += row._count._all;
+      } else if (row.status === "in_transit") {
+        typeRow.inTransit += row._count._all;
+        byStatus.in_transit += row._count._all;
+      }
     }
-    const qtyHeld = qtyHeldByUser.get(holder.id) ?? 0;
-    const qtyPending = pendingQtyByUser.get(holder.id) ?? 0;
-    const withHolder = (byStatus.with_holder ?? 0) + qtyHeld;
-    const inTransit = (byStatus.in_transit ?? 0) + qtyPending;
+
+    for (const bal of qtyBalances) {
+      if (bal.holderUserId !== holder.id) continue;
+      const typeRow = ensureType(bal.typeId);
+      if (!typeRow) continue;
+      typeRow.withHolder += bal.quantity;
+      byStatus.with_holder += bal.quantity;
+    }
+
+    for (const row of pendingQty) {
+      if (row.toUserId !== holder.id || !row.typeId) continue;
+      const typeRow = ensureType(row.typeId);
+      if (!typeRow) continue;
+      typeRow.inTransit += row.quantity ?? 0;
+      byStatus.in_transit += row.quantity ?? 0;
+    }
+
+    const byType = [...byTypeMap.values()].sort((a, b) =>
+      a.typeLabel.localeCompare(b.typeLabel),
+    );
+    const withHolder = byStatus.with_holder;
+    const inTransit = byStatus.in_transit;
+
     return {
       holder: {
         id: holder.id,
@@ -1260,11 +1320,105 @@ export async function getHolderBreakdown(actor: AuthUser) {
       byStatus: {
         in_transit: inTransit,
         with_holder: withHolder,
-        sold: byStatus.sold ?? 0,
-        returned_by_customer: byStatus.returned_by_customer ?? 0,
-        damaged: byStatus.damaged ?? 0,
+        sold: 0,
+        returned_by_customer: 0,
+        damaged: 0,
       },
+      byType,
       pendingAssignments: pendingMap.get(holder.id) ?? 0,
     };
   });
+}
+
+/** Paginated unsold units for one holder (Admin/Ops holders workspace). */
+export async function listHolderUnits(
+  actor: AuthUser,
+  holderUserId: string,
+  query: HolderUnitsQuery,
+) {
+  requireAdmin(actor);
+
+  const holder = await prisma.user.findFirst({
+    where: { id: holderUserId, role: { in: HOLDER_ROLES } },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      workingDistrict: true,
+      status: true,
+    },
+  });
+  if (!holder) throw errors.notFound("Holder not found");
+
+  const page = query.page;
+  const pageSize = query.pageSize;
+  const statusFilter = query.status;
+
+  const where: Prisma.StockUnitWhereInput = {
+    holderUserId,
+  };
+  if (statusFilter === "with_holder") {
+    where.status = "with_holder";
+  } else if (statusFilter === "in_transit") {
+    where.status = "in_transit";
+  } else {
+    where.status = { in: ["with_holder", "in_transit"] };
+  }
+  if (query.typeKey) where.type = { key: query.typeKey };
+  if (query.search?.trim()) {
+    where.serial = { contains: query.search.trim(), mode: "insensitive" };
+  }
+
+  const skip = (page - 1) * pageSize;
+  const [total, rows] = await Promise.all([
+    prisma.stockUnit.count({ where }),
+    prisma.stockUnit.findMany({
+      where,
+      include: {
+        type: { select: { id: true, key: true, label: true } },
+      },
+      orderBy: [{ updatedAt: "desc" }, { serial: "asc" }],
+      skip,
+      take: pageSize,
+    }),
+  ]);
+
+  return {
+    holder: {
+      id: holder.id,
+      name: holder.name,
+      email: holder.email,
+      role: holder.role,
+      workingDistrict: holder.workingDistrict ?? undefined,
+      status: holder.status,
+    },
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    data: rows.map((row) => {
+      const attrs =
+        row.attributes &&
+        typeof row.attributes === "object" &&
+        !Array.isArray(row.attributes)
+          ? (row.attributes as Record<string, unknown>)
+          : null;
+      return {
+        id: row.id,
+        serial: row.serial,
+        status: row.status,
+        type: row.type,
+        attributes: attrs,
+        brand:
+          typeof attrs?.brand === "string" ? attrs.brand : undefined,
+        model:
+          typeof attrs?.model === "string" ? attrs.model : undefined,
+        attributeLabel: formatAttributeLabel(attrs ?? undefined),
+        heldSince: row.updatedAt.toISOString(),
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    }),
+  };
 }
