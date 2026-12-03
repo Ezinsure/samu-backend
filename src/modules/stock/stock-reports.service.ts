@@ -8,7 +8,7 @@ import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
 import { formatAttributeLabel } from "./stock-attributes.js";
-import type { AgingQuery, ExportQuery } from "./stock.schemas.js";
+import type { AgingQuery, ExportQuery, SalesReportQuery } from "./stock.schemas.js";
 
 type RequestMeta = { ip?: string; userAgent?: string };
 
@@ -896,5 +896,303 @@ export async function sendStockDigest(
   return {
     recipients: admins.length,
     delivered,
+  };
+}
+
+function startOfUtcDay(isoDate: string): Date {
+  return new Date(`${isoDate}T00:00:00.000Z`);
+}
+
+function endOfUtcDay(isoDate: string): Date {
+  return new Date(`${isoDate}T23:59:59.999Z`);
+}
+
+function attrString(
+  attrs: Prisma.JsonValue | null | undefined,
+  key: string,
+): string | undefined {
+  if (!attrs || typeof attrs !== "object" || Array.isArray(attrs)) return undefined;
+  const value = (attrs as Record<string, unknown>)[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/** Date-range sold units from StockMovement.type = sale (Admin/Ops). */
+export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
+  requireAdmin(actor);
+
+  const from = startOfUtcDay(query.from);
+  const to = endOfUtcDay(query.to);
+  if (from > to) {
+    throw errors.badRequest("`from` must be on or before `to`");
+  }
+
+  const where: Prisma.StockMovementWhereInput = {
+    type: "sale",
+    createdAt: { gte: from, lte: to },
+  };
+
+  if (query.holderUserId) {
+    where.fromHolderId = query.holderUserId;
+  }
+
+  const unitWhere: Prisma.StockUnitWhereInput = {};
+  if (query.typeKey) unitWhere.type = { key: query.typeKey };
+  if (query.search?.trim()) {
+    unitWhere.serial = { contains: query.search.trim(), mode: "insensitive" };
+  }
+  if (query.brand?.trim()) {
+    unitWhere.AND = [
+      ...(Array.isArray(unitWhere.AND) ? unitWhere.AND : []),
+      {
+        attributes: {
+          path: ["brand"],
+          equals: query.brand.trim(),
+        },
+      },
+    ];
+  }
+  if (query.model?.trim()) {
+    unitWhere.AND = [
+      ...(Array.isArray(unitWhere.AND) ? unitWhere.AND : []),
+      {
+        attributes: {
+          path: ["model"],
+          equals: query.model.trim(),
+        },
+      },
+    ];
+  }
+  if (Object.keys(unitWhere).length > 0) {
+    where.unit = unitWhere;
+  }
+
+  const skip = (query.page - 1) * query.pageSize;
+
+  const [total, movements] = await Promise.all([
+    prisma.stockMovement.count({ where }),
+    prisma.stockMovement.findMany({
+      where,
+      include: {
+        unit: {
+          include: {
+            type: { select: { id: true, key: true, label: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      skip,
+      take: query.pageSize,
+    }),
+  ]);
+
+  const holderIds = [
+    ...new Set(
+      movements
+        .map((m) => m.fromHolderId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const clientIds = [
+    ...new Set(
+      movements
+        .filter((m) => m.refType === "coa_evidence_client" && m.refId)
+        .map((m) => m.refId as string),
+    ),
+  ];
+
+  const [holders, clients] = await Promise.all([
+    holderIds.length
+      ? prisma.user.findMany({
+          where: { id: { in: holderIds } },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            role: true,
+            workingDistrict: true,
+          },
+        })
+      : Promise.resolve([]),
+    clientIds.length
+      ? prisma.coaEvidenceClient.findMany({
+          where: { id: { in: clientIds } },
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+            simNumber: true,
+            variantKey: true,
+            entryId: true,
+          },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const holderById = new Map(holders.map((h) => [h.id, h]));
+  const clientById = new Map(clients.map((c) => [c.id, c]));
+
+  const rows = movements.map((m) => {
+    const attrs =
+      m.unit.attributes &&
+      typeof m.unit.attributes === "object" &&
+      !Array.isArray(m.unit.attributes)
+        ? (m.unit.attributes as Record<string, unknown>)
+        : undefined;
+    const seller = m.fromHolderId ? holderById.get(m.fromHolderId) : undefined;
+    const client =
+      m.refType === "coa_evidence_client" && m.refId
+        ? clientById.get(m.refId)
+        : undefined;
+
+    return {
+      id: m.id,
+      soldAt: m.createdAt.toISOString(),
+      type: m.unit.type,
+      serial: m.unit.serial,
+      unitId: m.unit.id,
+      attributes: attrs ?? null,
+      brand: attrString(m.unit.attributes, "brand"),
+      model: attrString(m.unit.attributes, "model"),
+      attributeLabel: formatAttributeLabel(
+        attrs as Record<string, unknown> | undefined,
+      ),
+      seller: seller
+        ? {
+            id: seller.id,
+            name: seller.name,
+            email: seller.email,
+            role: seller.role,
+            workingDistrict: seller.workingDistrict ?? undefined,
+          }
+        : null,
+      client: client
+        ? {
+            id: client.id,
+            fullName: client.fullName,
+            phone: client.phone ?? undefined,
+            simNumber: client.simNumber ?? undefined,
+            variantKey: client.variantKey ?? undefined,
+            entryId: client.entryId,
+          }
+        : null,
+      refType: m.refType ?? undefined,
+      refId: m.refId ?? undefined,
+      note: m.note ?? undefined,
+    };
+  });
+
+  // Summary for the same filters (all matching sales, not just current page).
+  const summaryMovements = await prisma.stockMovement.findMany({
+    where,
+    select: {
+      unit: {
+        select: {
+          type: { select: { key: true, label: true } },
+          attributes: true,
+        },
+      },
+    },
+  });
+
+  const byTypeKey = new Map<
+    string,
+    { typeKey: string; typeLabel: string; count: number }
+  >();
+  const bySmartphoneModel = new Map<string, number>();
+
+  for (const row of summaryMovements) {
+    const key = row.unit.type.key;
+    const existing = byTypeKey.get(key);
+    if (existing) existing.count += 1;
+    else {
+      byTypeKey.set(key, {
+        typeKey: key,
+        typeLabel: row.unit.type.label,
+        count: 1,
+      });
+    }
+    if (key === "smartphone") {
+      const model =
+        attrString(row.unit.attributes, "model") ??
+        attrString(row.unit.attributes, "brand") ??
+        "Unknown";
+      bySmartphoneModel.set(model, (bySmartphoneModel.get(model) ?? 0) + 1);
+    }
+  }
+
+  return {
+    from: query.from,
+    to: query.to,
+    page: query.page,
+    pageSize: query.pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
+    summary: {
+      total,
+      byType: [...byTypeKey.values()].sort((a, b) =>
+        a.typeLabel.localeCompare(b.typeLabel),
+      ),
+      bySmartphoneModel: [...bySmartphoneModel.entries()]
+        .map(([model, count]) => ({ model, count }))
+        .sort((a, b) => b.count - a.count || a.model.localeCompare(b.model)),
+    },
+    data: rows,
+  };
+}
+
+export async function exportSalesReportCsv(
+  actor: AuthUser,
+  query: Omit<SalesReportQuery, "page" | "pageSize">,
+) {
+  const report = await getSalesReport(actor, {
+    ...query,
+    page: 1,
+    pageSize: 10_000,
+  });
+
+  const header = [
+    "soldAt",
+    "typeKey",
+    "typeLabel",
+    "serial",
+    "brand",
+    "model",
+    "sellerName",
+    "sellerEmail",
+    "sellerRole",
+    "clientName",
+    "clientPhone",
+    "clientSim",
+    "refType",
+    "refId",
+  ];
+
+  const lines = [header.join(",")];
+  for (const row of report.data) {
+    const cells = [
+      row.soldAt,
+      row.type.key,
+      row.type.label,
+      row.serial,
+      row.brand ?? "",
+      row.model ?? "",
+      row.seller?.name ?? "",
+      row.seller?.email ?? "",
+      row.seller?.role ?? "",
+      row.client?.fullName ?? "",
+      row.client?.phone ?? "",
+      row.client?.simNumber ?? "",
+      row.refType ?? "",
+      row.refId ?? "",
+    ].map((cell) => {
+      const s = String(cell);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    });
+    lines.push(cells.join(","));
+  }
+
+  return {
+    filename: `stock-sales-${query.from}_to_${query.to}.csv`,
+    csv: lines.join("\n"),
   };
 }

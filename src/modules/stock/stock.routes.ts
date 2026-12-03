@@ -17,6 +17,7 @@ import {
   declineTransferSchema,
   disposeFaultySchema,
   exportQuerySchema,
+  salesReportQuerySchema,
   intakeUnitsSchema,
   listAvailableUnitsQuerySchema,
   listFaultyQuerySchema,
@@ -50,6 +51,7 @@ stockRouter.use(
   authenticate,
   requireRoles(
     "ADMIN",
+    "OPERATIONS_MANAGER",
     "TERRITORY_COORDINATOR",
     "COMMUNITY_OPPORTUNITY_ASSOCIATE",
   ),
@@ -168,6 +170,34 @@ stockRouter.get("/reports/export.csv", adminOnly, async (req, res, next) => {
     if (!req.user) throw errors.unauthorized();
     const query = exportQuerySchema.parse(req.query);
     const file = await reports.exportStockCsv(req.user, query);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.csv);
+  } catch (error) {
+    next(error);
+  }
+});
+
+stockRouter.get("/reports/sales", adminOnly, async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const query = salesReportQuerySchema.parse(req.query);
+    const data = await reports.getSalesReport(req.user, query);
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+stockRouter.get("/reports/sales/export.csv", adminOnly, async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const query = salesReportQuerySchema.parse(req.query);
+    const { page: _page, pageSize: _pageSize, ...filters } = query;
+    const file = await reports.exportSalesReportCsv(req.user, filters);
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader(
       "Content-Disposition",
