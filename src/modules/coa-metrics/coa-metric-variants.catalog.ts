@@ -92,11 +92,11 @@ const ROUTER_FIELDS: CoaVariantFieldDef[] = [
   },
   {
     key: "fourGNumber",
-    label: "4G number",
+    label: "4G SIM serial",
     type: "text",
     required: true,
     mapsTo: "simNumber",
-    placeholder: "4G / SIM number",
+    placeholder: "SIM serial given with this router",
   },
   {
     key: "phone",
@@ -188,7 +188,7 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
     key: "router",
     label: "Router",
     description:
-      "Router activation (HBB or OBB) — customer, router serial, signed contract, GPS, 4G number, and speed.",
+      "Router activation (HBB or OBB) — customer, router serial, signed contract, GPS, 4G SIM serial, and speed.",
     sortOrder: 20,
     enabled: true,
     fieldSchema: ROUTER_FIELDS,
