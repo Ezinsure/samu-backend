@@ -60,6 +60,14 @@ export const salesReportQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });
 
+export const holderUnitsQuerySchema = z.object({
+  status: z.enum(["with_holder", "in_transit", "all_unsold"]).default("all_unsold"),
+  typeKey: z.string().trim().max(60).optional(),
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
 export const exportQuerySchema = z.object({
   kind: z.enum([
     "units",
@@ -371,6 +379,7 @@ export type ListIntakeBatchesQuery = z.infer<typeof listIntakeBatchesQuerySchema
 export type AgingQuery = z.infer<typeof agingQuerySchema>;
 export type ExportQuery = z.infer<typeof exportQuerySchema>;
 export type SalesReportQuery = z.infer<typeof salesReportQuerySchema>;
+export type HolderUnitsQuery = z.infer<typeof holderUnitsQuerySchema>;
 export const listAvailableUnitsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(50),
