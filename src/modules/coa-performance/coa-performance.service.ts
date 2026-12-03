@@ -688,7 +688,7 @@ export async function createEntry(
     (hasVariants ? metric.variants[0]?.key : undefined);
 
   if (hasVariants && !resolvedVariantKey) {
-    throw errors.badRequest("Choose an internet type (SIM or Router)");
+    throw errors.badRequest("Choose a logging option for this metric");
   }
 
   type EntryClientRow = NormalizedClientRow & {
@@ -867,6 +867,16 @@ export async function createEntry(
     }
   }
 
+  if (metric.key === "smartphone_installments") {
+    for (const [index, client] of normalized.entries()) {
+      if (!client.stockUnitIds.length) {
+        throw errors.badRequest(
+          `Client ${index + 1}: pick the smartphone serial from your stock`,
+        );
+      }
+    }
+  }
+
   // Fail fast on duplicate BK account numbers before opening the transaction.
   const seenRefs = new Set<string>();
   for (const [index, client] of normalized.entries()) {
@@ -990,7 +1000,7 @@ export async function createEntry(
               );
             }
           } else {
-            assertUnitSetMatchesVariant(units, resolvedVariantKey);
+            assertUnitSetMatchesVariant(units, resolvedVariantKey!);
           }
           const sim = units.find((u) => u.type.key === "sim_4g");
           const router = units.find(
@@ -1024,6 +1034,50 @@ export async function createEntry(
               note: `${metric.label} · ${resolvedVariantKey}`,
             });
           }
+        }
+      }
+
+      if (metric.key === "smartphone_installments") {
+        const stockUnitIds = [...client.stockUnitIds];
+        const units = await tx.stockUnit.findMany({
+          where: { id: { in: stockUnitIds } },
+          include: { type: true },
+        });
+        if (units.length !== 1 || units[0]?.type.key !== "smartphone") {
+          throw errors.badRequest(
+            "Pick exactly one smartphone from your on-hand stock",
+          );
+        }
+        const phone = units[0]!;
+        const attrs =
+          phone.attributes &&
+          typeof phone.attributes === "object" &&
+          !Array.isArray(phone.attributes)
+            ? (phone.attributes as Record<string, unknown>)
+            : {};
+        await tx.coaEvidenceClient.update({
+          where: { id: row.id },
+          data: {
+            stockUnitIds,
+            data: {
+              ...((client.data as Record<string, unknown> | null) ?? {}),
+              smartphoneSerial: phone.serial,
+              brand:
+                typeof attrs.brand === "string" ? attrs.brand : undefined,
+              model:
+                typeof attrs.model === "string" ? attrs.model : undefined,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        if (phone.status !== "sold") {
+          await consumeUnits(tx, {
+            unitIds: [phone.id],
+            actor,
+            refType: "coa_evidence_client",
+            refId: row.id,
+            requiredHolderId: actor.id,
+            note: `${metric.label} · instalment`,
+          });
         }
       }
     }

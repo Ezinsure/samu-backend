@@ -73,9 +73,10 @@ export const COA_METRIC_CATALOG: CoaMetricSeed[] = [
   {
     key: "smartphone_installments",
     label: "Smartphones sold on instalment",
-    description: "Signed instalment agreements.",
+    description:
+      "Instalment phone sales — customer details and a smartphone serial consumed from your stock.",
     monthlyTarget: 8,
-    evidenceType: "file_upload",
+    evidenceType: "client_rows",
     enabled: true,
     sortOrder: 70,
   },
