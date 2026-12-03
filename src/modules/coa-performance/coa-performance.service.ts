@@ -853,6 +853,11 @@ export async function createEntry(
               `Client ${index + 1}: enter the router serial manually`,
             );
           }
+          if (!client.simNumber?.trim()) {
+            throw errors.badRequest(
+              `Client ${index + 1}: enter the 4G SIM serial given with this router`,
+            );
+          }
         } else {
           throw errors.badRequest(
             `Client ${index + 1}: pick the router serial from your stock`,
@@ -977,7 +982,14 @@ export async function createEntry(
             if (!units.some((u) => u.type.key === "sim_4g")) {
               throw errors.badRequest("SIM serial could not be bound from stock");
             }
-          } else if (!client.manualSerial) {
+          } else if (client.manualSerial) {
+            // Manual router still must consume a SIM from the holder's qty pool.
+            if (!units.some((u) => u.type.key === "sim_4g")) {
+              throw errors.badRequest(
+                "4G SIM serial could not be bound from your stock",
+              );
+            }
+          } else {
             assertUnitSetMatchesVariant(units, resolvedVariantKey);
           }
           const sim = units.find((u) => u.type.key === "sim_4g");
