@@ -43,6 +43,23 @@ export const agingQuerySchema = z.object({
     .optional(),
 });
 
+const isoDateRequired = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
+
+export const salesReportQuerySchema = z.object({
+  from: isoDateRequired,
+  to: isoDateRequired,
+  typeKey: z.string().trim().max(60).optional(),
+  holderUserId: z.string().trim().min(1).optional(),
+  brand: z.string().trim().max(80).optional(),
+  model: z.string().trim().max(120).optional(),
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
 export const exportQuerySchema = z.object({
   kind: z.enum([
     "units",
@@ -353,6 +370,7 @@ export type ListUnitsQuery = z.infer<typeof listUnitsQuerySchema>;
 export type ListIntakeBatchesQuery = z.infer<typeof listIntakeBatchesQuerySchema>;
 export type AgingQuery = z.infer<typeof agingQuerySchema>;
 export type ExportQuery = z.infer<typeof exportQuerySchema>;
+export type SalesReportQuery = z.infer<typeof salesReportQuerySchema>;
 export const listAvailableUnitsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(50),

@@ -212,4 +212,43 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
     enabled: false,
     fieldSchema: ROUTER_FIELDS,
   },
+  {
+    metricKey: "smartphone_installments",
+    key: "instalment",
+    label: "Instalment handset",
+    description:
+      "Sell a smartphone from your on-hand stock with customer and signed instalment agreement.",
+    sortOrder: 10,
+    enabled: true,
+    fieldSchema: [
+      {
+        key: "fullName",
+        label: "Customer name",
+        type: "text",
+        required: true,
+        mapsTo: "fullName",
+      },
+      {
+        key: "phone",
+        label: "Phone number",
+        type: "phone",
+        required: true,
+        mapsTo: "phone",
+      },
+      {
+        key: "smartphoneSerial",
+        label: "Smartphone serial",
+        type: "text",
+        required: true,
+        placeholder: "Pick the handset from your stock",
+      },
+      {
+        key: "instalmentAgreement",
+        label: "Instalment agreement",
+        type: "file",
+        required: true,
+        placeholder: "PDF or image of the signed instalment agreement",
+      },
+    ],
+  },
 ];

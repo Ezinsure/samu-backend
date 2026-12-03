@@ -86,6 +86,8 @@ export async function ensureCoaMetricCatalog(): Promise<number> {
         // Do not overwrite admin edits to target/enabled on re-seed of update path
         // for monthlyTarget/enabled — only fill create. Re-seed refresh of copy only.
         sortOrder: seed.sortOrder,
+        // Keep evidence capture mode aligned with catalog (e.g. phones → client_rows).
+        evidenceType: seed.evidenceType,
       },
     });
     upserted += 1;
