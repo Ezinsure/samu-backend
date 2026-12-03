@@ -6,6 +6,7 @@ import type { AuthUser } from "../../types/express.js";
 import {
   normalizeUnitAttributes,
   parseAttributesSchema,
+  type StockAttributesSchema,
 } from "./stock-attributes.js";
 import {
   creditBalance,
@@ -74,13 +75,81 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+function mergeAttributesSchema(
+  existingRaw: Prisma.JsonValue | null | undefined,
+  seed: StockAttributesSchema | undefined,
+): Prisma.InputJsonValue | typeof Prisma.DbNull | undefined {
+  if (!seed) return existingRaw == null ? Prisma.DbNull : undefined;
+  const seedFields = seed.fields ?? [];
+  const existingFields = parseAttributesSchema(existingRaw);
+  if (existingFields.length === 0) {
+    return seed as unknown as Prisma.InputJsonValue;
+  }
+
+  const byKey = new Map(existingFields.map((f) => [f.key, f]));
+  for (const seedField of seedFields) {
+    const current = byKey.get(seedField.key);
+    if (!current) {
+      byKey.set(seedField.key, seedField);
+      continue;
+    }
+    // Merge select options by value; keep admin-added options and labels.
+    if (seedField.type === "select" || current.type === "select") {
+      const optionMap = new Map<string, { value: string; label: string }>();
+      for (const opt of current.options ?? []) {
+        optionMap.set(opt.value, opt);
+      }
+      for (const opt of seedField.options ?? []) {
+        if (!optionMap.has(opt.value)) optionMap.set(opt.value, opt);
+      }
+      byKey.set(seedField.key, {
+        ...current,
+        type: "select",
+        label: current.label || seedField.label,
+        required: current.required ?? seedField.required,
+        placeholder: current.placeholder ?? seedField.placeholder,
+        options: [...optionMap.values()],
+      });
+      continue;
+    }
+    byKey.set(seedField.key, {
+      ...current,
+      label: current.label || seedField.label,
+      required: current.required ?? seedField.required,
+      placeholder: current.placeholder ?? seedField.placeholder,
+    });
+  }
+
+  // Preserve field order: seed keys first, then any extra admin fields.
+  const ordered: typeof existingFields = [];
+  const seen = new Set<string>();
+  for (const seedField of seedFields) {
+    const merged = byKey.get(seedField.key);
+    if (merged) {
+      ordered.push(merged);
+      seen.add(seedField.key);
+    }
+  }
+  for (const field of existingFields) {
+    if (!seen.has(field.key)) ordered.push(field);
+  }
+
+  return { fields: ordered } as unknown as Prisma.InputJsonValue;
+}
+
 export async function ensureStockItemTypes(): Promise<number> {
   let upserted = 0;
   for (const seed of STOCK_ITEM_TYPE_CATALOG) {
-    const attributesSchema = seed.attributesSchema
-      ? (seed.attributesSchema as unknown as Prisma.InputJsonValue)
-      : undefined;
     const trackingMode = seed.trackingMode ?? "serialized";
+    const existing = await prisma.stockItemType.findUnique({
+      where: { key: seed.key },
+      select: { attributesSchema: true },
+    });
+    const attributesSchema = mergeAttributesSchema(
+      existing?.attributesSchema,
+      seed.attributesSchema,
+    );
+
     await prisma.stockItemType.upsert({
       where: { key: seed.key },
       create: {
@@ -90,7 +159,12 @@ export async function ensureStockItemTypes(): Promise<number> {
         enabled: seed.enabled,
         sortOrder: seed.sortOrder,
         trackingMode,
-        ...(attributesSchema ? { attributesSchema } : {}),
+        ...(seed.attributesSchema
+          ? {
+              attributesSchema:
+                seed.attributesSchema as unknown as Prisma.InputJsonValue,
+            }
+          : {}),
       },
       update: {
         label: seed.label,
@@ -98,7 +172,9 @@ export async function ensureStockItemTypes(): Promise<number> {
         enabled: seed.enabled,
         sortOrder: seed.sortOrder,
         trackingMode,
-        attributesSchema: attributesSchema ?? Prisma.DbNull,
+        ...(attributesSchema !== undefined
+          ? { attributesSchema }
+          : {}),
       },
     });
     upserted += 1;

@@ -73,9 +73,17 @@ export function normalizeUnitAttributes(
     if (!value) continue;
     if (field.type === "select" && field.options?.length) {
       const allowed = new Set(field.options.map((o) => o.value));
-      if (!allowed.has(value)) {
+      const allowsOther = allowed.has("Other");
+      // Catalog "Other" unlocks free-text (custom brand/model) while still
+      // accepting every listed option value.
+      if (!allowed.has(value) && !(allowsOther && value !== "Other")) {
         throw errors.badRequest(
           `${contextLabel}: invalid ${field.label}`,
+        );
+      }
+      if (value === "Other") {
+        throw errors.badRequest(
+          `${contextLabel}: enter a custom ${field.label} when Other is selected`,
         );
       }
     }
