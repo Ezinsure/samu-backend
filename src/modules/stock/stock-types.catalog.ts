@@ -13,21 +13,45 @@ export type StockItemTypeSeed = {
   attributesSchema?: StockAttributesSchema;
 };
 
+const SMARTPHONE_BRANDS = [
+  { value: "Samsung", label: "Samsung" },
+  { value: "Tecno", label: "Tecno" },
+  { value: "Infinix", label: "Infinix" },
+  { value: "Apple", label: "Apple" },
+  { value: "Other", label: "Other" },
+] as const;
+
+/** Curated Samsung defaults for intake; Other allows free-text. */
+const SMARTPHONE_MODELS = [
+  { value: "Galaxy A05", label: "Galaxy A05" },
+  { value: "Galaxy A06", label: "Galaxy A06" },
+  { value: "Galaxy A15", label: "Galaxy A15" },
+  { value: "Galaxy A16", label: "Galaxy A16" },
+  { value: "Galaxy A17", label: "Galaxy A17" },
+  { value: "Galaxy A25", label: "Galaxy A25" },
+  { value: "Galaxy A35", label: "Galaxy A35" },
+  { value: "Galaxy A54", label: "Galaxy A54" },
+  { value: "Galaxy S23 FE", label: "Galaxy S23 FE" },
+  { value: "Other", label: "Other" },
+] as const;
+
 const SMARTPHONE_ATTRIBUTES: StockAttributesSchema = {
   fields: [
     {
       key: "brand",
       label: "Brand",
-      type: "text",
+      type: "select",
       required: true,
-      placeholder: "e.g. Samsung, Tecno, Apple",
+      options: [...SMARTPHONE_BRANDS],
+      placeholder: "Select brand",
     },
     {
       key: "model",
       label: "Model",
-      type: "text",
+      type: "select",
       required: true,
-      placeholder: "e.g. Galaxy A17, Spark 20",
+      options: [...SMARTPHONE_MODELS],
+      placeholder: "Select model",
     },
   ],
 };
