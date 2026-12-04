@@ -90,11 +90,11 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
       "Personalized monthly attainment email with overall %, targets met, and metric breakdown.",
     category: "performance",
     suggestedAudience: "coa_positive_performance",
-    subject: "Your SAMU performance for {month_label}",
+    subject: "Your {user_role} performance for {month_label}",
     body: [
       "Hello {user_name},",
       "",
-      "Here is your SAMU performance summary for {month_label}.",
+      "Here is your {user_role} performance summary for {month_label}.",
       "",
       "Overall attainment: {overall_percent}%",
       "Targets met: {metrics_met}/{metrics_total}",
