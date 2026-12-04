@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { monthSchema } from "../coa-performance/coa-performance.schemas.js";
+import {
+  assertValidWeek,
+  monthFromIsoWeek,
+  type BroadcastPeriodType,
+} from "./broadcast-period.js";
 
 export const AUDIENCE_PRESET_KEYS = [
   "active_coas",
@@ -27,35 +32,93 @@ export const audienceFilterSchema = z
     }
   });
 
-export const createBroadcastSchema = z.object({
-  month: monthSchema,
-  subject: z.string().trim().min(3).max(200),
-  bodyTemplate: z.string().trim().min(10).max(20000),
-  templateKey: z
-    .string()
-    .trim()
-    .min(1)
-    .max(80)
-    .default("monthly_coa_performance"),
-  audienceFilter: audienceFilterSchema,
-  /** Sample user for validation only — ignored when sending. */
-  previewUserId: z.string().trim().min(1).optional(),
-  sendNow: z.boolean().default(true),
-});
+const weekSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-W\d{2}$/, "Use ISO week YYYY-Www");
 
-export const previewBroadcastSchema = z.object({
-  month: monthSchema,
-  subject: z.string().trim().min(3).max(200),
-  bodyTemplate: z.string().trim().min(10).max(20000),
-  audienceFilter: audienceFilterSchema.optional(),
-  /** Which recipient to render the preview for. */
-  previewUserId: z.string().trim().min(1).optional(),
-});
+const periodFieldsSchema = z
+  .object({
+    periodType: z.enum(["month", "week"]).default("month"),
+    month: monthSchema.optional(),
+    week: weekSchema.optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.periodType === "month" && !val.month) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Select a month",
+        path: ["month"],
+      });
+    }
+    if (val.periodType === "week") {
+      if (!val.week) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Select a week",
+          path: ["week"],
+        });
+        return;
+      }
+      try {
+        assertValidWeek(val.week);
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Invalid ISO week",
+          path: ["week"],
+        });
+      }
+    }
+  })
+  .transform((val) => {
+    const periodType = val.periodType as BroadcastPeriodType;
+    if (periodType === "week" && val.week) {
+      return {
+        periodType,
+        week: val.week,
+        month: monthFromIsoWeek(val.week),
+      };
+    }
+    return {
+      periodType: "month" as const,
+      week: undefined as string | undefined,
+      month: val.month!,
+    };
+  });
 
-export const resolveAudienceSchema = z.object({
-  month: monthSchema,
-  audienceFilter: audienceFilterSchema,
-});
+export const createBroadcastSchema = periodFieldsSchema.and(
+  z.object({
+    subject: z.string().trim().min(3).max(200),
+    bodyTemplate: z.string().trim().min(10).max(20000),
+    templateKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .default("monthly_coa_performance"),
+    audienceFilter: audienceFilterSchema,
+    /** Sample user for validation only — ignored when sending. */
+    previewUserId: z.string().trim().min(1).optional(),
+    sendNow: z.boolean().default(true),
+  }),
+);
+
+export const previewBroadcastSchema = periodFieldsSchema.and(
+  z.object({
+    subject: z.string().trim().min(3).max(200),
+    bodyTemplate: z.string().trim().min(10).max(20000),
+    audienceFilter: audienceFilterSchema.optional(),
+    /** Which recipient to render the preview for. */
+    previewUserId: z.string().trim().min(1).optional(),
+  }),
+);
+
+export const resolveAudienceSchema = periodFieldsSchema.and(
+  z.object({
+    audienceFilter: audienceFilterSchema,
+  }),
+);
 
 export const listBroadcastsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

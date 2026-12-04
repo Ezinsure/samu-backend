@@ -1526,7 +1526,12 @@ model BroadcastCampaign {
   templateKey     String                   @map("template_key") @default("custom_draft")
   /// Extension point: { preset, userIds?, … } — see broadcasts audience presets.
   audienceFilter  Json                     @map("audience_filter")
+  /// Reporting month (YYYY-MM). Always set — for week campaigns this is the ISO week’s month.
   month           String
+  /// month | week — which period the email refers to.
+  periodType      String                   @default("month") @map("period_type")
+  /// ISO week key (YYYY-Www) when periodType = week.
+  week            String?
   status          BroadcastCampaignStatus  @default(draft)
   totalRecipients Int                      @default(0) @map("total_recipients")
   sentCount       Int                      @default(0) @map("sent_count")
@@ -1543,6 +1548,7 @@ model BroadcastCampaign {
   @@index([status, createdAt])
   @@index([createdByUserId])
   @@index([month])
+  @@index([periodType])
   @@map("broadcast_campaigns")
 }
 
