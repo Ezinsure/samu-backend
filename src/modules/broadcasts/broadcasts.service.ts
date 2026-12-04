@@ -12,6 +12,10 @@ import {
   listAudiencePresetMeta,
   resolveAudienceUsers,
 } from "./broadcast-audience.registry.js";
+import {
+  formatWeekLabel,
+  type BroadcastPeriodType,
+} from "./broadcast-period.js";
 import type {
   AudienceFilterInput,
   CreateBroadcastInput,
@@ -48,6 +52,21 @@ export const BROADCAST_PLACEHOLDERS = [
     key: "next_month_label",
     label: "Following month (long)",
     example: "December 2026",
+  },
+  {
+    key: "week",
+    label: "Campaign week (YYYY-Www)",
+    example: "2026-W49",
+  },
+  {
+    key: "week_label",
+    label: "Campaign week (long)",
+    example: "Week 49 · 30 Nov – 6 Dec 2026",
+  },
+  {
+    key: "period_label",
+    label: "Selected period label (month or week)",
+    example: "November 2026",
   },
   {
     key: "overall_percent",
@@ -145,6 +164,31 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
     ].join("\n"),
   },
   {
+    key: "weekly_performance_reminder",
+    label: "Weekly performance reminder",
+    description:
+      "Mid-cycle nudge for active COAs. Pick a week as the period; attainment still uses that week’s calendar month.",
+    category: "general",
+    suggestedAudience: "coa_positive_performance",
+    subject: "Weekly reminder — your {user_role} progress ({week_label})",
+    body: [
+      "Hello {user_name},",
+      "",
+      "This is your weekly reminder for {week_label}.",
+      "",
+      "Here is your {user_role} progress for {month_label} so far:",
+      "",
+      "Overall attainment: {overall_percent}%",
+      "Targets met: {metrics_met}/{metrics_total}",
+      "",
+      "{performance_summary}",
+      "",
+      "Keep logging evidence this week. Open your dashboard: {dashboard_url}",
+      "",
+      "If you have questions, reply to your operations contact.",
+    ].join("\n"),
+  },
+  {
     key: "blank_custom",
     label: "Blank custom email",
     description:
@@ -188,13 +232,29 @@ function formatCurrentDate(): string {
   });
 }
 
-function dateVars(month: string): Record<string, string> {
+function dateVars(
+  month: string,
+  opts?: { week?: string; periodType?: BroadcastPeriodType },
+): Record<string, string> {
+  const monthLabel = formatMonthLabel(month);
+  const weekLabel = opts?.week ? formatWeekLabel(opts.week) : "";
   return {
     current_date: formatCurrentDate(),
-    month_label: formatMonthLabel(month),
+    month,
+    month_label: monthLabel,
     next_month_label: formatNextMonthLabel(month),
+    week: opts?.week ?? "",
+    week_label: weekLabel,
+    period_label:
+      opts?.periodType === "week" && weekLabel ? weekLabel : monthLabel,
   };
 }
+
+type PeriodContext = {
+  month: string;
+  periodType: BroadcastPeriodType;
+  week?: string;
+};
 
 /** Meta from the audience registry (scalable filter source of truth). */
 export const AUDIENCE_PRESETS = listAudiencePresetMeta();
@@ -239,7 +299,10 @@ type ReportRow = Awaited<
   ReturnType<typeof getAdminMonthReport>
 >["rows"][number];
 
-function varsFromReportRow(row: ReportRow, month: string): Record<string, string> {
+function varsFromReportRow(
+  row: ReportRow,
+  period: PeriodContext,
+): Record<string, string> {
   const summary = row.progress
     .map(
       (p) =>
@@ -251,8 +314,7 @@ function varsFromReportRow(row: ReportRow, month: string): Record<string, string
     user_email: row.coa.email,
     user_role: ROLE_LABELS.COMMUNITY_OPPORTUNITY_ASSOCIATE,
     working_district: row.coa.workingDistrict ?? "—",
-    month,
-    ...dateVars(month),
+    ...dateVars(period.month, period),
     overall_percent: String(row.overallPercent),
     metrics_met: String(row.metricsMet),
     metrics_total: String(row.metricsTotal),
@@ -269,17 +331,16 @@ function varsFromUser(
     role: string;
     workingDistrict: string | null;
   },
-  month: string,
+  period: PeriodContext,
   performance?: ReportRow,
 ): Record<string, string> {
-  if (performance) return varsFromReportRow(performance, month);
+  if (performance) return varsFromReportRow(performance, period);
   return {
     user_name: user.name,
     user_email: user.email,
     user_role: ROLE_LABELS[user.role] ?? user.role,
     working_district: user.workingDistrict ?? "—",
-    month,
-    ...dateVars(month),
+    ...dateVars(period.month, period),
     overall_percent: "—",
     metrics_met: "—",
     metrics_total: "—",
@@ -290,10 +351,10 @@ function varsFromUser(
 
 async function resolveRecipients(
   actor: AuthUser,
-  month: string,
+  period: PeriodContext,
   filter: AudienceFilterInput,
 ): Promise<Recipient[]> {
-  const users = await resolveAudienceUsers(actor, month, filter);
+  const users = await resolveAudienceUsers(actor, period.month, filter);
   return users.map((u) => ({
     id: u.id,
     name: u.name,
@@ -308,10 +369,22 @@ async function resolveRecipients(
         role: u.role,
         workingDistrict: u.workingDistrict ?? null,
       },
-      month,
+      period,
       u.performance,
     ),
   }));
+}
+
+function periodFromInput(input: {
+  month: string;
+  periodType?: BroadcastPeriodType;
+  week?: string;
+}): PeriodContext {
+  return {
+    month: input.month,
+    periodType: input.periodType ?? "month",
+    week: input.week,
+  };
 }
 
 function toPublicCampaign(row: {
@@ -321,6 +394,8 @@ function toPublicCampaign(row: {
   templateKey: string;
   audienceFilter: Prisma.JsonValue;
   month: string;
+  periodType?: string;
+  week?: string | null;
   status: string;
   totalRecipients: number;
   sentCount: number;
@@ -339,6 +414,8 @@ function toPublicCampaign(row: {
     templateLabel: templateLabelFor(row.templateKey),
     audienceFilter: row.audienceFilter,
     month: row.month,
+    periodType: (row.periodType as BroadcastPeriodType) || "month",
+    week: row.week ?? undefined,
     status: row.status,
     totalRecipients: row.totalRecipients,
     sentCount: row.sentCount,
@@ -380,7 +457,7 @@ export async function resolveAudience(
   assertHo(actor);
   const recipients = await resolveRecipients(
     actor,
-    input.month,
+    periodFromInput(input),
     input.audienceFilter,
   );
   return {
@@ -403,7 +480,11 @@ export async function previewBroadcast(
   const filter: AudienceFilterInput = input.audienceFilter ?? {
     preset: "active_coas",
   };
-  const recipients = await resolveRecipients(actor, input.month, filter);
+  const recipients = await resolveRecipients(
+    actor,
+    periodFromInput(input),
+    filter,
+  );
   if (recipients.length === 0) {
     throw errors.badRequest("No recipients match this audience");
   }
@@ -443,9 +524,10 @@ export async function createBroadcast(
   actor: AuthUser,
 ) {
   assertHo(actor);
+  const period = periodFromInput(input);
   const recipients = await resolveRecipients(
     actor,
-    input.month,
+    period,
     input.audienceFilter,
   );
   if (recipients.length === 0) {
@@ -460,7 +542,9 @@ export async function createBroadcast(
         bodyTemplate: input.bodyTemplate.trim(),
         templateKey: input.templateKey ?? "monthly_coa_performance",
         audienceFilter: input.audienceFilter as Prisma.InputJsonValue,
-        month: input.month,
+        month: period.month,
+        periodType: period.periodType,
+        week: period.week ?? null,
         status: "queued",
         totalRecipients: recipients.length,
       },
