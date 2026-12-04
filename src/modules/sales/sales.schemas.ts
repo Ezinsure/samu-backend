@@ -30,6 +30,11 @@ export const saleInputSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
   /** Required for Admin/Ops create; ignored for TC (forced to self). */
   tcUserId: z.string().min(1).optional(),
+  /** Legacy: pick an existing serialized SIM unit. */
+  simStockUnitId: z.string().trim().min(1).optional(),
+  /** Preferred for quantity-tracked SIMs: enter serial at sale. */
+  simSerial: z.string().trim().min(3).max(80).optional(),
+  routerStockUnitId: z.string().trim().min(1).optional(),
 });
 
 export const saleListQuerySchema = z.object({
