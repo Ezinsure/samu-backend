@@ -423,6 +423,8 @@ type CoaPerformanceEmailInput = {
   metricsTotal: number;
   metrics: CoaPerformanceEmailMetric[];
   dashboardUrl: string;
+  /** e.g. Community Opportunity Associate — used in the greeting copy. */
+  roleLabel?: string;
 };
 
 /** Personalized monthly imihigo snapshot for one COA. */
@@ -431,6 +433,8 @@ export function coaCollectivePerformanceEmail(
 ): MailMessage {
   const name = escapeHtml(input.name);
   const month = escapeHtml(input.month);
+  const roleLabel =
+    input.roleLabel?.trim() || "Community Opportunity Associate";
   const dashboardUrl = escapeHtml(input.dashboardUrl);
   const rowsText = input.metrics
     .map(
@@ -451,7 +455,7 @@ export function coaCollectivePerformanceEmail(
   const text = [
     `Hello ${input.name},`,
     "",
-    `Here is your SAMU performance summary for ${input.month}.`,
+    `Here is your ${roleLabel} performance summary for ${input.month}.`,
     `Overall attainment: ${input.overallPercent}%`,
     `Targets met: ${input.metricsMet}/${input.metricsTotal}`,
     "",
@@ -464,7 +468,7 @@ export function coaCollectivePerformanceEmail(
 
   const bodyHtml = `
 <p style="margin:0 0 12px;font-size:15px;line-height:1.6">Hello ${name},</p>
-<p style="margin:0 0 16px;font-size:15px;line-height:1.6">Your personalized imihigo snapshot for <strong>${month}</strong>.</p>
+<p style="margin:0 0 16px;font-size:15px;line-height:1.6">Here is your ${escapeHtml(roleLabel)} performance summary for <strong>${month}</strong>.</p>
 ${emailKvTable([
   {
     label: "Overall attainment",
