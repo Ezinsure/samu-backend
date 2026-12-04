@@ -1,0 +1,138 @@
+import { z } from "zod";
+import { monthSchema } from "../coa-performance/coa-performance.schemas.js";
+import {
+  assertValidWeek,
+  monthFromIsoWeek,
+  type BroadcastPeriodType,
+} from "./broadcast-period.js";
+
+export const AUDIENCE_PRESET_KEYS = [
+  "active_coas",
+  "coa_zero_performance",
+  "coa_positive_performance",
+  "coa_at_risk",
+  "active_tcs",
+  "all_active_users",
+  "selected_users",
+] as const;
+
+export const audienceFilterSchema = z
+  .object({
+    preset: z.enum(AUDIENCE_PRESET_KEYS),
+    /** Required when preset === selected_users */
+    userIds: z.array(z.string().trim().min(1)).max(500).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.preset === "selected_users" && !(val.userIds && val.userIds.length)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Select at least one user for this audience",
+        path: ["userIds"],
+      });
+    }
+  });
+
+const weekSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-W\d{2}$/, "Use ISO week YYYY-Www");
+
+const periodFieldsSchema = z
+  .object({
+    periodType: z.enum(["month", "week"]).default("month"),
+    month: monthSchema.optional(),
+    week: weekSchema.optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.periodType === "month" && !val.month) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Select a month",
+        path: ["month"],
+      });
+    }
+    if (val.periodType === "week") {
+      if (!val.week) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Select a week",
+          path: ["week"],
+        });
+        return;
+      }
+      try {
+        assertValidWeek(val.week);
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Invalid ISO week",
+          path: ["week"],
+        });
+      }
+    }
+  })
+  .transform((val) => {
+    const periodType = val.periodType as BroadcastPeriodType;
+    if (periodType === "week" && val.week) {
+      return {
+        periodType,
+        week: val.week,
+        month: monthFromIsoWeek(val.week),
+      };
+    }
+    return {
+      periodType: "month" as const,
+      week: undefined as string | undefined,
+      month: val.month!,
+    };
+  });
+
+export const createBroadcastSchema = periodFieldsSchema.and(
+  z.object({
+    subject: z.string().trim().min(3).max(200),
+    bodyTemplate: z.string().trim().min(10).max(20000),
+    templateKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .default("monthly_coa_performance"),
+    audienceFilter: audienceFilterSchema,
+    /** Sample user for validation only — ignored when sending. */
+    previewUserId: z.string().trim().min(1).optional(),
+    sendNow: z.boolean().default(true),
+  }),
+);
+
+export const previewBroadcastSchema = periodFieldsSchema.and(
+  z.object({
+    subject: z.string().trim().min(3).max(200),
+    bodyTemplate: z.string().trim().min(10).max(20000),
+    audienceFilter: audienceFilterSchema.optional(),
+    /** Which recipient to render the preview for. */
+    previewUserId: z.string().trim().min(1).optional(),
+  }),
+);
+
+export const resolveAudienceSchema = periodFieldsSchema.and(
+  z.object({
+    audienceFilter: audienceFilterSchema,
+  }),
+);
+
+export const listBroadcastsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const listDeliveriesQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+export type AudienceFilterInput = z.infer<typeof audienceFilterSchema>;
+export type CreateBroadcastInput = z.infer<typeof createBroadcastSchema>;
+export type PreviewBroadcastInput = z.infer<typeof previewBroadcastSchema>;
+export type ResolveAudienceInput = z.infer<typeof resolveAudienceSchema>;
+export type ListBroadcastsQuery = z.infer<typeof listBroadcastsQuerySchema>;
+export type ListDeliveriesQuery = z.infer<typeof listDeliveriesQuerySchema>;

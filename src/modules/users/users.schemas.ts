@@ -1,9 +1,21 @@
 import { z } from "zod";
+import {
+  personNameSchema,
+  rwandaMobileOptionalSchema,
+  rwandaNidRequiredSchema,
+  safeShortText,
+} from "../../lib/field-validation.js";
 import { passwordSchema } from "../auth/auth.schemas.js";
 
-/** Roles an admin may assign when creating/updating users (product surface). */
+const provinceSchema = safeShortText(120, "Province").min(2).nullable().optional();
+const districtSchema = safeShortText(120, "District").min(2).nullable().optional();
+/** Raw national ID digits; stored masked. Null clears. */
+const nidSchema = z.union([rwandaNidRequiredSchema, z.null()]).optional();
+
+/** Roles staff may assign when creating/updating users (product surface). */
 export const userRoleSchema = z.enum([
   "ADMIN",
+  "OPERATIONS_MANAGER",
   "TERRITORY_COORDINATOR",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
   "AGENT",
@@ -27,8 +39,8 @@ const emailSchema = z
   .max(320)
   .transform((v) => v.toLowerCase().trim());
 
-const nameSchema = z.string().trim().min(2).max(120);
-const phoneSchema = z.string().trim().min(7).max(32);
+const nameSchema = personNameSchema;
+const phoneSchema = rwandaMobileOptionalSchema;
 
 export const userIdParamSchema = z.object({ id: z.string().min(1) });
 
@@ -52,6 +64,9 @@ export const userCreateSchema = z.object({
   /** Portal link for AGENT users; ignored for every other role. */
   agentId: z.string().min(1).nullable().optional(),
   password: passwordSchema.optional(),
+  workingProvince: provinceSchema,
+  workingDistrict: districtSchema,
+  nid: nidSchema,
 });
 
 export const userUpdateSchema = z
@@ -62,6 +77,9 @@ export const userUpdateSchema = z
     role: userRoleSchema.optional(),
     status: userStatusSchema.optional(),
     agentId: z.string().min(1).nullable().optional(),
+    workingProvince: provinceSchema,
+    workingDistrict: districtSchema,
+    nid: nidSchema,
   })
   .refine((v) => Object.values(v).some((value) => value !== undefined), {
     message: "Provide at least one field to update",

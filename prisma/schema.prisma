@@ -153,6 +153,18 @@ enum FeedbackStatus {
   resolved
 }
 
+enum StaffFeedbackCategory {
+  issue
+  suggestion
+  other
+}
+
+enum StaffFeedbackStatus {
+  open
+  acknowledged
+  closed
+}
+
 enum VisitValidation {
   accepted
   flagged
@@ -208,20 +220,112 @@ enum MessageStatus {
   stub_failed
 }
 
+/// How a COA imihigo metric collects proof.
+enum CoaEvidenceType {
+  client_rows
+  file_upload
+  auto_irembo
+}
+
+/// Whether a client evidence row still needs follow-up (e.g. BK account number).
+enum CoaEvidenceCompletionStatus {
+  complete
+  incomplete
+}
+
+/// How a device type is tracked in inventory.
+enum StockTrackingMode {
+  serialized
+  quantity
+}
+
+/// Lifecycle of a serialised SIM / router unit.
+enum StockUnitStatus {
+  in_warehouse
+  in_transit
+  with_holder
+  sold
+  returned_by_customer
+  damaged
+  returned_to_supplier
+  written_off
+}
+
+/// Quantity-pool ledger kinds (SIMs tracked without serial until sale).
+enum StockBalanceMovementKind {
+  intake
+  assign
+  accept
+  decline
+  return
+  sell
+  adjust
+}
+
+/// Append-only stock movement kinds.
+enum StockMovementType {
+  intake
+  assign
+  accept
+  decline
+  sale
+  customer_return
+  return_to_office
+  confirm_return
+  adjust
+  return_to_supplier
+  write_off
+}
+
+/// Transfer application direction (assignment now; return-to-office in Phase 5).
+enum StockTransferKind {
+  assignment
+  return
+}
+
+/// Lifecycle of a two-party stock transfer application.
+enum StockTransferStatus {
+  draft
+  pending
+  accepted
+  partially_accepted
+  declined
+  cancelled
+}
+
+/// Per-line decision on a transfer (holder flags missing/wrong items).
+enum StockTransferItemDecision {
+  pending
+  accepted
+  missing
+  wrong
+  declined
+}
+
 model User {
-  id             String     @id @default(cuid())
-  email          String     @unique
-  phone          String?
-  name           String
-  passwordHash   String     @map("password_hash")
-  role           UserRole
-  status         UserStatus @default(pending)
-  avatarInitials String?    @map("avatar_initials")
+  id               String     @id @default(cuid())
+  email            String     @unique
+  phone            String?
+  name             String
+  passwordHash     String     @map("password_hash")
+  /// When true, the user must set a new password after signing in (COA import temp passwords).
+  mustChangePassword Boolean  @default(false) @map("must_change_password")
+  role             UserRole
+  status           UserStatus @default(pending)
+  avatarInitials   String?    @map("avatar_initials")
+  /// R2 object key or public URL for profile photo (Phase 7).
+  avatarUrl        String?    @map("avatar_url")
+  /// Optional national ID (masked display / optional on COA import).
+  nidMasked        String?    @map("nid_masked")
+  workingProvince  String?    @map("working_province")
+  workingDistrict  String?    @map("working_district")
   /// Optional link for AGENT-role portal users (set when agent account is provisioned).
-  agentId        String?    @unique @map("agent_id")
-  lastLoginAt    DateTime?  @map("last_login_at")
-  createdAt      DateTime   @default(now()) @map("created_at")
-  updatedAt      DateTime   @updatedAt @map("updated_at")
+  agentId          String?    @unique @map("agent_id")
+  lastLoginAt      DateTime?  @map("last_login_at")
+  /// Last authenticated API activity (throttled); better “last used” than lastLoginAt.
+  lastActiveAt     DateTime?  @map("last_active_at")
+  createdAt        DateTime   @default(now()) @map("created_at")
+  updatedAt        DateTime   @updatedAt @map("updated_at")
 
   agent                 Agent?                @relation("UserPortalAgent", fields: [agentId], references: [id], onDelete: SetNull)
   refreshTokens         RefreshToken[]
@@ -248,9 +352,26 @@ model User {
   auditLogs             AuditLog[]            @relation("AuditActor")
   settingsUpdates       SystemSettings[]      @relation("SettingsUpdater")
   messagesSent          MessageOutbox[]       @relation("MessageSender")
+  coaMetricOverrides    CoaMetricOverride[]   @relation("CoaMetricOverrideCoa")
+  coaPerformanceEntries CoaPerformanceEntry[] @relation("CoaPerformanceCoa")
+  stockUnitsHeld        StockUnit[]           @relation("StockUnitHolder")
+  stockMovementsActed   StockMovement[]       @relation("StockMovementActor")
+  stockBalancesHeld     StockBalance[]        @relation("StockBalanceHolder")
+  stockBalanceMovementsActed StockBalanceMovement[] @relation("StockBalanceMovementActor")
+  stockTransfersFrom    StockTransfer[]       @relation("StockTransferFrom")
+  stockTransfersTo      StockTransfer[]       @relation("StockTransferTo")
+  stockTransfersCreated StockTransfer[]       @relation("StockTransferCreator")
+  stockTransferEvents   StockTransferEvent[]  @relation("StockTransferEventActor")
+  stockIntakeBatchesCreated StockIntakeBatch[] @relation("StockIntakeBatchCreator")
+  partnerApplicantsLogged PartnerApplicant[]  @relation("PartnerApplicantLogger")
+  partnerVerificationRuns PartnerVerificationRun[] @relation("PartnerVerificationRunActor")
+  staffFeedbackAuthored   StaffFeedback[]     @relation("StaffFeedbackAuthor")
+  broadcastCampaignsCreated BroadcastCampaign[] @relation("BroadcastCampaignCreator")
+  broadcastDeliveries     BroadcastDelivery[] @relation("BroadcastDeliveryRecipient")
 
   @@index([role])
   @@index([status])
+  @@index([workingDistrict])
   @@map("users")
 }
 
@@ -600,6 +721,11 @@ model Sale {
   geoSector          String              @map("geo_sector")
   soldAt             DateTime            @map("sold_at")
   notes              String?
+  /// Optional stock units consumed by this internet sale.
+  simStockUnitId     String?             @map("sim_stock_unit_id")
+  routerStockUnitId  String?             @map("router_stock_unit_id")
+  customerReturnedAt DateTime?           @map("customer_returned_at")
+  customerReturnReason String?           @map("customer_return_reason")
   createdAt          DateTime            @default(now()) @map("created_at")
   updatedAt          DateTime            @updatedAt @map("updated_at")
 
@@ -614,6 +740,8 @@ model Sale {
   @@index([soldAt])
   @@index([leadId])
   @@index([onboardingId])
+  @@index([simStockUnitId])
+  @@index([routerStockUnitId])
   @@map("sales")
 }
 
@@ -647,6 +775,26 @@ model CommunityFeedback {
   @@index([leadId])
   @@index([updatedAt])
   @@map("community_feedback")
+}
+
+/// Internal product feedback from any staff user (separate from community feedback).
+model StaffFeedback {
+  id           String               @id @default(cuid())
+  authorUserId String               @map("author_user_id")
+  category     StaffFeedbackCategory
+  subject      String
+  body         String
+  status       StaffFeedbackStatus  @default(open)
+  createdAt    DateTime             @default(now()) @map("created_at")
+  updatedAt    DateTime             @updatedAt @map("updated_at")
+
+  author User @relation("StaffFeedbackAuthor", fields: [authorUserId], references: [id], onDelete: Restrict)
+
+  @@index([authorUserId])
+  @@index([category])
+  @@index([status])
+  @@index([createdAt])
+  @@map("staff_feedback")
 }
 
 /// Field visit captured by a TC (or Admin) at an agent's registered location.
@@ -858,4 +1006,574 @@ model MessageOutbox {
   @@index([visitId])
   @@index([agentId])
   @@map("message_outbox")
+}
+
+/// Global COA imihigo metric catalog (shared targets; per-COA overrides later).
+model CoaMetric {
+  id            String          @id @default(cuid())
+  key           String          @unique
+  label         String
+  description   String?
+  /// Admin note shown in UI (e.g. solar priority guidance).
+  adminNote     String?         @map("admin_note")
+  monthlyTarget Int             @map("monthly_target")
+  evidenceType  CoaEvidenceType @map("evidence_type")
+  enabled       Boolean         @default(true)
+  sortOrder     Int             @default(0) @map("sort_order")
+  createdAt     DateTime        @default(now()) @map("created_at")
+  updatedAt     DateTime        @updatedAt @map("updated_at")
+
+  overrides CoaMetricOverride[]
+  entries   CoaPerformanceEntry[]
+  variants  CoaMetricVariant[]
+
+  @@index([enabled])
+  @@index([sortOrder])
+  @@map("coa_metrics")
+}
+
+/// Optional logging variants for a metric (e.g. SIM vs HBB vs OBB internet).
+/// `fieldSchema` is a JSON array of field definitions used by FE + BE validation.
+model CoaMetricVariant {
+  id          String   @id @default(cuid())
+  metricId    String   @map("metric_id")
+  key         String
+  label       String
+  description String?
+  fieldSchema Json     @map("field_schema")
+  enabled     Boolean  @default(true)
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  metric CoaMetric @relation(fields: [metricId], references: [id], onDelete: Cascade)
+
+  @@unique([metricId, key])
+  @@index([metricId, sortOrder])
+  @@index([enabled])
+  @@map("coa_metric_variants")
+}
+
+/// Reserved for later per-COA target/enabled overrides (no UI in Phase 1–5).
+model CoaMetricOverride {
+  id            String   @id @default(cuid())
+  metricId      String   @map("metric_id")
+  coaUserId     String   @map("coa_user_id")
+  monthlyTarget Int?     @map("monthly_target")
+  enabled       Boolean?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  metric CoaMetric @relation(fields: [metricId], references: [id], onDelete: Cascade)
+  coa    User      @relation("CoaMetricOverrideCoa", fields: [coaUserId], references: [id], onDelete: Cascade)
+
+  @@unique([metricId, coaUserId])
+  @@index([coaUserId])
+  @@map("coa_metric_overrides")
+}
+
+/// One COA logging session against a metric for a calendar month (YYYY-MM).
+model CoaPerformanceEntry {
+  id        String   @id @default(cuid())
+  metricId  String   @map("metric_id")
+  coaUserId String   @map("coa_user_id")
+  /// Calendar month key, e.g. 2026-11.
+  month     String
+  notes     String?
+  loggedAt  DateTime @default(now()) @map("logged_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  metric      CoaMetric           @relation(fields: [metricId], references: [id], onDelete: Restrict)
+  coa         User                @relation("CoaPerformanceCoa", fields: [coaUserId], references: [id], onDelete: Cascade)
+  clientRows  CoaEvidenceClient[]
+  files       CoaEvidenceFile[]
+  partnerApplicants PartnerApplicant[]
+
+  @@index([coaUserId, month])
+  @@index([metricId, month])
+  @@index([loggedAt])
+  @@map("coa_performance_entries")
+}
+
+/// Structured client-row evidence for metrics that require contact details.
+model CoaEvidenceClient {
+  id              String   @id @default(cuid())
+  entryId         String   @map("entry_id")
+  fullName        String   @map("full_name")
+  phone           String?
+  email           String?
+  nidNumber       String?  @map("nid_number")
+  /// BK account number or similar reference.
+  accountRef      String?  @map("account_ref")
+  /// 4G SIM number for internet subscriptions.
+  simNumber       String?  @map("sim_number")
+  /// Logging variant key (e.g. sim, hbb, obb). Null = legacy SIM-style row.
+  variantKey      String?  @map("variant_key")
+  /// Extra variant fields (router serial, speed, agent name, etc.).
+  data            Json?
+  gpsLat          Float?   @map("gps_lat")
+  gpsLng          Float?   @map("gps_lng")
+  /// Optional R2 key for a GPS screenshot / map capture.
+  gpsPhotoKey     String?  @map("gps_photo_key")
+  /// Stock unit ids consumed when this row was logged (serial pickers).
+  stockUnitIds    String[] @default([]) @map("stock_unit_ids")
+  /// BK (and similar): incomplete until required follow-up fields are filled.
+  completionStatus CoaEvidenceCompletionStatus @default(complete) @map("completion_status")
+  customerReturnedAt DateTime? @map("customer_returned_at")
+  customerReturnReason String? @map("customer_return_reason")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  entry CoaPerformanceEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@index([entryId])
+  @@index([phone])
+  @@index([accountRef])
+  @@index([variantKey])
+  @@index([completionStatus])
+  @@map("coa_evidence_clients")
+}
+
+/// File evidence stored in R2/S3 (instalment agreements, certificates, etc.).
+model CoaEvidenceFile {
+  id           String   @id @default(cuid())
+  entryId      String   @map("entry_id")
+  storageKey   String   @map("storage_key")
+  originalName String   @map("original_name")
+  contentType  String   @map("content_type")
+  sizeBytes    Int      @map("size_bytes")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  entry CoaPerformanceEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@index([entryId])
+  @@index([storageKey])
+  @@map("coa_evidence_files")
+}
+
+/// Admin-extendable catalog of serialised device kinds (SIM, router, …).
+model StockItemType {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  label       String
+  description String?
+  /// Optional JSON schema for type-specific attributes on units.
+  attributesSchema Json? @map("attributes_schema")
+  /// serialized = per-serial units; quantity = pool balances until sale.
+  trackingMode StockTrackingMode @default(serialized) @map("tracking_mode")
+  /// Warn when warehouse count for this type falls to or below this value.
+  lowStockThreshold Int @default(10) @map("low_stock_threshold")
+  enabled     Boolean  @default(true)
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  units      StockUnit[]
+  batches    StockIntakeBatch[]
+  batchLines StockIntakeBatchLine[]
+  balances   StockBalance[]
+  balanceMovements StockBalanceMovement[]
+  transfers  StockTransfer[]
+
+  @@index([enabled])
+  @@index([sortOrder])
+  @@index([trackingMode])
+  @@map("stock_item_types")
+}
+
+/// One warehouse intake event (shipment / PO receive) grouping serials for composition reports.
+model StockIntakeBatch {
+  id              String   @id @default(cuid())
+  /// Display name, e.g. "June 2026 4G SIMs".
+  label           String
+  /// Optional supplier / PO / invoice reference.
+  supplierRef     String?  @map("supplier_ref")
+  note            String?
+  /// Primary device type for this intake (single-type intakes today; multi-type later).
+  typeId          String?  @map("type_id")
+  createdByUserId String   @map("created_by_user_id")
+  receivedAt      DateTime @default(now()) @map("received_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  type      StockItemType? @relation(fields: [typeId], references: [id], onDelete: SetNull)
+  createdBy User           @relation("StockIntakeBatchCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  units     StockUnit[]
+  lines     StockIntakeBatchLine[]
+
+  @@index([receivedAt])
+  @@index([typeId])
+  @@index([createdByUserId])
+  @@map("stock_intake_batches")
+}
+
+/// Quantity (or serial-count) lines on an intake batch — supports SIM pool intake.
+model StockIntakeBatchLine {
+  id        String   @id @default(cuid())
+  batchId   String   @map("batch_id")
+  typeId    String   @map("type_id")
+  quantity  Int
+  condition String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  batch StockIntakeBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  type  StockItemType    @relation(fields: [typeId], references: [id], onDelete: Restrict)
+
+  @@index([batchId])
+  @@index([typeId])
+  @@map("stock_intake_batch_lines")
+}
+
+/// On-hand quantity pool for quantity-tracked types (null holder = warehouse).
+model StockBalance {
+  id           String   @id @default(cuid())
+  typeId       String   @map("type_id")
+  holderUserId String?  @map("holder_user_id")
+  /// "warehouse" or user id — unique with typeId (Postgres NULL-safe).
+  scopeKey     String   @map("scope_key")
+  quantity     Int      @default(0)
+  /// Qty reserved on pending quantity assignments (warehouse only).
+  reservedQuantity Int  @default(0) @map("reserved_quantity")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  type   StockItemType @relation(fields: [typeId], references: [id], onDelete: Restrict)
+  holder User?         @relation("StockBalanceHolder", fields: [holderUserId], references: [id], onDelete: Cascade)
+
+  @@unique([typeId, scopeKey])
+  @@index([holderUserId])
+  @@index([typeId])
+  @@map("stock_balances")
+}
+
+/// Append-only ledger for quantity-pool stock moves.
+model StockBalanceMovement {
+  id           String                   @id @default(cuid())
+  typeId       String                   @map("type_id")
+  quantity     Int
+  kind         StockBalanceMovementKind
+  fromHolderId String?                  @map("from_holder_id")
+  toHolderId   String?                  @map("to_holder_id")
+  serialBound String?                  @map("serial_bound")
+  unitId       String?                  @map("unit_id")
+  reasonCode   String?                  @map("reason_code")
+  note         String?
+  refType      String?                  @map("ref_type")
+  refId        String?                  @map("ref_id")
+  actorUserId  String                   @map("actor_user_id")
+  createdAt    DateTime                 @default(now()) @map("created_at")
+
+  type  StockItemType @relation(fields: [typeId], references: [id], onDelete: Restrict)
+  actor User          @relation("StockBalanceMovementActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  unit  StockUnit?    @relation(fields: [unitId], references: [id], onDelete: SetNull)
+
+  @@index([typeId, createdAt])
+  @@index([kind])
+  @@index([actorUserId])
+  @@index([refType, refId])
+  @@index([unitId])
+  @@map("stock_balance_movements")
+}
+
+/// One physical SIM or router identified by serial number.
+model StockUnit {
+  id           String          @id @default(cuid())
+  typeId       String          @map("type_id")
+  serial       String
+  status       StockUnitStatus @default(in_warehouse)
+  /// Null while in warehouse / written off.
+  holderUserId String?         @map("holder_user_id")
+  /// Intake shipment this serial arrived with (null for legacy units).
+  intakeBatchId String?        @map("intake_batch_id")
+  attributes   Json?
+  condition    String?
+  notes        String?
+  createdAt    DateTime        @default(now()) @map("created_at")
+  updatedAt    DateTime        @updatedAt @map("updated_at")
+
+  type        StockItemType        @relation(fields: [typeId], references: [id], onDelete: Restrict)
+  holder      User?                @relation("StockUnitHolder", fields: [holderUserId], references: [id], onDelete: SetNull)
+  intakeBatch StockIntakeBatch?    @relation(fields: [intakeBatchId], references: [id], onDelete: SetNull)
+  movements   StockMovement[]
+  transferItems StockTransferItem[]
+  balanceBindings StockBalanceMovement[]
+
+  @@unique([typeId, serial])
+  @@index([status])
+  @@index([holderUserId])
+  @@index([serial])
+  @@index([intakeBatchId])
+  @@map("stock_units")
+}
+
+/// Append-only ledger of stock changes (source of truth for audits).
+model StockMovement {
+  id           String            @id @default(cuid())
+  unitId       String            @map("unit_id")
+  type         StockMovementType
+  fromHolderId String?           @map("from_holder_id")
+  toHolderId   String?           @map("to_holder_id")
+  reasonCode   String?           @map("reason_code")
+  note         String?
+  /// Optional link to a sale, performance entry, or transfer application.
+  refType      String?           @map("ref_type")
+  refId        String?           @map("ref_id")
+  actorUserId  String            @map("actor_user_id")
+  createdAt    DateTime          @default(now()) @map("created_at")
+
+  unit  StockUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  actor User      @relation("StockMovementActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([unitId, createdAt])
+  @@index([type])
+  @@index([actorUserId])
+  @@index([refType, refId])
+  @@map("stock_movements")
+}
+
+/// Two-party application for assigning stock out of warehouse (or returning it later).
+model StockTransfer {
+  id                 String              @id @default(cuid())
+  kind               StockTransferKind
+  status             StockTransferStatus @default(pending)
+  /// Null means warehouse / company for assignments.
+  fromUserId         String?             @map("from_user_id")
+  toUserId           String              @map("to_user_id")
+  /// Quantity-tracked assignment/return (no per-serial items).
+  typeId             String?             @map("type_id")
+  quantity           Int?
+  revision           Int                 @default(1)
+  /// Set when both sides have confirmed the same revision (return flows).
+  confirmedRevision  Int?                @map("confirmed_revision")
+  /// Holder confirmation watermark for the current dual-confirm return flow.
+  holderConfirmedRevision Int?           @map("holder_confirmed_revision")
+  /// Office/admin confirmation watermark for the current dual-confirm return flow.
+  officeConfirmedRevision Int?           @map("office_confirmed_revision")
+  reasonCode         String?             @map("reason_code")
+  note               String?
+  createdByUserId    String              @map("created_by_user_id")
+  respondedAt        DateTime?           @map("responded_at")
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
+
+  fromUser  User?                @relation("StockTransferFrom", fields: [fromUserId], references: [id], onDelete: SetNull)
+  toUser    User                 @relation("StockTransferTo", fields: [toUserId], references: [id], onDelete: Restrict)
+  createdBy User                 @relation("StockTransferCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  type      StockItemType?       @relation(fields: [typeId], references: [id], onDelete: SetNull)
+  items     StockTransferItem[]
+  events    StockTransferEvent[]
+
+  @@index([kind, status])
+  @@index([toUserId, status])
+  @@index([fromUserId])
+  @@index([createdByUserId])
+  @@index([typeId])
+  @@map("stock_transfers")
+}
+
+model StockTransferItem {
+  id              String                     @id @default(cuid())
+  transferId      String                     @map("transfer_id")
+  unitId          String                     @map("unit_id")
+  serialSnapshot  String                     @map("serial_snapshot")
+  typeKeySnapshot String                     @map("type_key_snapshot")
+  typeLabelSnapshot String                   @map("type_label_snapshot")
+  condition       String?
+  decision        StockTransferItemDecision  @default(pending)
+  decisionNote    String?                    @map("decision_note")
+  createdAt       DateTime                   @default(now()) @map("created_at")
+  updatedAt       DateTime                   @updatedAt @map("updated_at")
+
+  transfer StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  unit     StockUnit     @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@unique([transferId, unitId])
+  @@index([unitId])
+  @@index([decision])
+  @@map("stock_transfer_items")
+}
+
+model StockTransferEvent {
+  id         String   @id @default(cuid())
+  transferId String   @map("transfer_id")
+  type       String
+  actorUserId String  @map("actor_user_id")
+  note       String?
+  revision   Int?
+  payload    Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  transfer StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  actor    User          @relation("StockTransferEventActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([transferId, createdAt])
+  @@index([actorUserId])
+  @@map("stock_transfer_events")
+}
+
+/// Partner verification lifecycle for logged applicants (Ezinsure Phase 7+).
+enum PartnerVerificationStatus {
+  unverified
+  verified
+  not_found
+  error
+}
+
+/// Applicants logged against partner programs (e.g. Ezinsure agents applied).
+model PartnerApplicant {
+  id                 String                    @id @default(cuid())
+  partnerKey         String                    @map("partner_key")
+  fullName           String                    @map("full_name")
+  phone              String?
+  email              String?
+  nidNumber          String?                   @map("nid_number")
+  province           String?
+  district           String?
+  sector             String?
+  cell               String?
+  /// Calendar month key (YYYY-MM), denormalized from the performance entry.
+  month              String
+  loggedByUserId     String                    @map("logged_by_user_id")
+  entryId            String?                   @map("entry_id")
+  /// Link back to evidence client row (unique for backfill / delete sync).
+  clientRowId        String?                   @unique @map("client_row_id")
+  verificationStatus PartnerVerificationStatus @default(unverified) @map("verification_status")
+  externalRef        String?                   @map("external_ref")
+  lastCheckPayload   Json?                     @map("last_check_payload")
+  verifiedAt         DateTime?                 @map("verified_at")
+  createdAt          DateTime                  @default(now()) @map("created_at")
+  updatedAt          DateTime                  @updatedAt @map("updated_at")
+
+  loggedBy User                 @relation("PartnerApplicantLogger", fields: [loggedByUserId], references: [id], onDelete: Cascade)
+  entry    CoaPerformanceEntry? @relation(fields: [entryId], references: [id], onDelete: SetNull)
+
+  @@index([partnerKey, month])
+  @@index([loggedByUserId, month])
+  @@index([verificationStatus])
+  @@index([entryId])
+  @@index([partnerKey, verificationStatus])
+  @@map("partner_applicants")
+}
+
+enum PartnerVerificationRunStatus {
+  pending
+  running
+  completed
+  failed
+}
+
+enum PartnerVerificationRunScope {
+  selected
+  unverified_all
+}
+
+/// Admin-triggered batch verification against a partner API (Phase 8).
+model PartnerVerificationRun {
+  id              String                        @id @default(cuid())
+  partnerKey      String                        @map("partner_key")
+  triggeredByUserId String                      @map("triggered_by_user_id")
+  scope           PartnerVerificationRunScope
+  status          PartnerVerificationRunStatus  @default(pending)
+  /// Applicant ids included in this run (snapshot at start).
+  applicantIds    String[]                      @default([]) @map("applicant_ids")
+  month           String?
+  totalCount      Int                           @default(0) @map("total_count")
+  processedCount  Int                           @default(0) @map("processed_count")
+  verifiedCount   Int                           @default(0) @map("verified_count")
+  notFoundCount   Int                           @default(0) @map("not_found_count")
+  errorCount      Int                           @default(0) @map("error_count")
+  skippedCount    Int                           @default(0) @map("skipped_count")
+  adapter         String                        @default("mock")
+  lastError       String?                       @map("last_error")
+  startedAt       DateTime?                     @map("started_at")
+  finishedAt      DateTime?                     @map("finished_at")
+  createdAt       DateTime                      @default(now()) @map("created_at")
+  updatedAt       DateTime                      @updatedAt @map("updated_at")
+
+  triggeredBy User @relation("PartnerVerificationRunActor", fields: [triggeredByUserId], references: [id], onDelete: Restrict)
+
+  @@index([partnerKey, createdAt])
+  @@index([status])
+  @@index([triggeredByUserId])
+  @@map("partner_verification_runs")
+}
+
+enum BroadcastCampaignStatus {
+  draft
+  queued
+  processing
+  completed
+  failed
+  cancelled
+}
+
+enum BroadcastDeliveryStatus {
+  pending
+  sending
+  sent
+  failed
+  skipped
+}
+
+/// Scalable email/SMS campaign header (v1: personalized COA performance email).
+model BroadcastCampaign {
+  id              String                   @id @default(cuid())
+  createdByUserId String                   @map("created_by_user_id")
+  /// Subject template; may include placeholders like {user_name}.
+  subject         String
+  /// Body template with paragraphs/placeholders; rendered per recipient at send time.
+  bodyTemplate    String                   @map("body_template") @db.Text
+  templateKey     String                   @map("template_key") @default("custom_draft")
+  /// Extension point: { preset, userIds?, … } — see broadcasts audience presets.
+  audienceFilter  Json                     @map("audience_filter")
+  /// Reporting month (YYYY-MM). Always set — for week campaigns this is the ISO week’s month.
+  month           String
+  /// month | week — which period the email refers to.
+  periodType      String                   @default("month") @map("period_type")
+  /// ISO week key (YYYY-Www) when periodType = week.
+  week            String?
+  status          BroadcastCampaignStatus  @default(draft)
+  totalRecipients Int                      @default(0) @map("total_recipients")
+  sentCount       Int                      @default(0) @map("sent_count")
+  failedCount     Int                      @default(0) @map("failed_count")
+  skippedCount    Int                      @default(0) @map("skipped_count")
+  startedAt       DateTime?                @map("started_at")
+  completedAt     DateTime?                @map("completed_at")
+  createdAt       DateTime                 @default(now()) @map("created_at")
+  updatedAt       DateTime                 @updatedAt @map("updated_at")
+
+  createdBy  User                 @relation("BroadcastCampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deliveries BroadcastDelivery[]
+
+  @@index([status, createdAt])
+  @@index([createdByUserId])
+  @@index([month])
+  @@index([periodType])
+  @@map("broadcast_campaigns")
+}
+
+/// Per-recipient outbox row for broadcast campaigns (email first; SMS later).
+model BroadcastDelivery {
+  id           String                  @id @default(cuid())
+  campaignId   String                  @map("campaign_id")
+  toUserId     String                  @map("to_user_id")
+  toEmail      String                  @map("to_email")
+  channel      String                  @default("email")
+  subject      String
+  payload      Json
+  status       BroadcastDeliveryStatus @default(pending)
+  attempts     Int                     @default(0)
+  providerId   String?                 @map("provider_id")
+  errorMessage String?                 @map("error_message")
+  sentAt       DateTime?               @map("sent_at")
+  createdAt    DateTime                @default(now()) @map("created_at")
+  updatedAt    DateTime                @updatedAt @map("updated_at")
+
+  campaign BroadcastCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  toUser   User              @relation("BroadcastDeliveryRecipient", fields: [toUserId], references: [id], onDelete: Restrict)
+
+  @@index([campaignId, status])
+  @@index([toUserId])
+  @@index([status, createdAt])
+  @@map("broadcast_deliveries")
 }

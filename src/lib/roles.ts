@@ -1,19 +1,19 @@
 import type { UserRole } from "@prisma/client";
 
 /**
- * Product-facing staff roles for SAMU network redesign.
- * Ops Manager and MD Viewer remain in the DB enum for legacy rows but are
- * soft-removed from the product (not seeded, not creatable).
+ * Product-facing staff roles.
+ * Operations Manager is near-admin (inventory, users, performance logging)
+ * but cannot create or promote ADMIN accounts.
  */
 export const PRODUCT_STAFF_ROLES = [
   "ADMIN",
+  "OPERATIONS_MANAGER",
   "TERRITORY_COORDINATOR",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
 ] as const satisfies readonly UserRole[];
 
 /** Roles that may still exist in DB but are hidden from create/edit pickers. */
 export const LEGACY_HIDDEN_ROLES = [
-  "OPERATIONS_MANAGER",
   "MD_VIEWER",
 ] as const satisfies readonly UserRole[];
 
@@ -22,8 +22,25 @@ export const CREATABLE_USER_ROLES = [
   "AGENT",
 ] as const satisfies readonly UserRole[];
 
+/** Roles an Operations Manager may assign (never ADMIN). */
+export const OPS_CREATABLE_USER_ROLES = [
+  "OPERATIONS_MANAGER",
+  "TERRITORY_COORDINATOR",
+  "COMMUNITY_OPPORTUNITY_ASSOCIATE",
+  "AGENT",
+] as const satisfies readonly UserRole[];
+
 export function isAdmin(role: UserRole): boolean {
   return role === "ADMIN";
+}
+
+export function isOpsManager(role: UserRole): boolean {
+  return role === "OPERATIONS_MANAGER";
+}
+
+/** Admin or Operations Manager — head-office operators. */
+export function isHoStaff(role: UserRole): boolean {
+  return role === "ADMIN" || role === "OPERATIONS_MANAGER";
 }
 
 export function isTc(role: UserRole): boolean {
@@ -34,7 +51,7 @@ export function isCoa(role: UserRole): boolean {
   return role === "COMMUNITY_OPPORTUNITY_ASSOCIATE";
 }
 
-/** National (unscoped) readers — Admin plus legacy Ops/MD. */
+/** National (unscoped) readers — Admin plus Ops/MD. */
 export function isNationalReader(role: UserRole): boolean {
   return (
     role === "ADMIN" ||
@@ -54,7 +71,31 @@ export function canWrite(role: UserRole): boolean {
   );
 }
 
-/** Head-office style reviewers (Admin + legacy Ops). */
+/** Head-office style reviewers (Admin + Ops). */
 export function isHoReviewer(role: UserRole): boolean {
   return role === "ADMIN" || role === "OPERATIONS_MANAGER";
+}
+
+/** Inventory admin surface (intake, assign, reports, faulty). */
+export function canManageInventory(role: UserRole): boolean {
+  return isHoStaff(role);
+}
+
+/** User directory management (with role-assignment restrictions for Ops). */
+export function canManageUsers(role: UserRole): boolean {
+  return isHoStaff(role);
+}
+
+/** Log walk-in / office COA performance evidence without being scored. */
+export function canLogPerformance(role: UserRole): boolean {
+  return (
+    role === "ADMIN" ||
+    role === "OPERATIONS_MANAGER" ||
+    role === "COMMUNITY_OPPORTUNITY_ASSOCIATE"
+  );
+}
+
+/** Only COAs are measured against monthly imihigo targets. */
+export function hasPerformanceTargets(role: UserRole): boolean {
+  return isCoa(role);
 }

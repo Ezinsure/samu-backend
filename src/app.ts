@@ -30,8 +30,13 @@ import { publicNetworkRouter } from "./modules/public-network/public-network.rou
 import { inviteLinksRouter } from "./modules/invite-links/invite-links.routes.js";
 import { supportRouter } from "./modules/support/support.routes.js";
 import { trainingRouter } from "./modules/training/training.routes.js";
-import { fieldWorkRouter } from "./modules/field-work/field-work.routes.js";
 import { visitCoverageRouter } from "./modules/visit-coverage/visit-coverage.routes.js";
+import { coaMetricsRouter } from "./modules/coa-metrics/coa-metrics.routes.js";
+import { coaPerformanceRouter } from "./modules/coa-performance/coa-performance.routes.js";
+import { stockRouter } from "./modules/stock/stock.routes.js";
+import { partnersRouter } from "./modules/partners/partners.routes.js";
+import { staffFeedbackRouter } from "./modules/staff-feedback/staff-feedback.routes.js";
+import { broadcastsRouter } from "./modules/broadcasts/broadcasts.routes.js";
 
 /**
  * Builds the Express application (no listen).
@@ -93,7 +98,12 @@ export function createApp() {
   api.use("/invite-links", inviteLinksRouter);
   api.use("/support", supportRouter);
   api.use("/training", trainingRouter);
-  api.use("/field-work", fieldWorkRouter);
+  api.use("/coa-metrics", coaMetricsRouter);
+  api.use("/coa-performance", coaPerformanceRouter);
+  api.use("/stock", stockRouter);
+  api.use("/partners", partnersRouter);
+  api.use("/staff-feedback", staffFeedbackRouter);
+  api.use("/broadcasts", broadcastsRouter);
   api.use("/visit-coverage", visitCoverageRouter);
   app.use("/api/v1", api);
 
