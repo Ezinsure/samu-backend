@@ -2,7 +2,11 @@ import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env.js";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
-import { brandedTextEmail } from "../../lib/email-templates.js";
+import {
+  brandedTextEmail,
+  emailStyledFraction,
+  emailStyledPercent,
+} from "../../lib/email-templates.js";
 import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff } from "../../lib/roles.js";
@@ -70,11 +74,21 @@ export const BROADCAST_PLACEHOLDERS = [
   },
   {
     key: "overall_percent",
-    label: "Overall performance %",
+    label: "Overall performance % (plain)",
     example: "72",
+  },
+  {
+    key: "overall_percent_styled",
+    label: "Overall % (green / amber / red in HTML)",
+    example: "72%",
   },
   { key: "metrics_met", label: "Targets met count", example: "4" },
   { key: "metrics_total", label: "Targets total", example: "6" },
+  {
+    key: "targets_met_styled",
+    label: "Targets met/total (colored in HTML)",
+    example: "4/6",
+  },
   {
     key: "performance_summary",
     label: "Metric lines (actual/target)",
@@ -115,8 +129,8 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
       "",
       "Here is your {user_role} performance summary for {month_label}.",
       "",
-      "Overall attainment: {overall_percent}%",
-      "Targets met: {metrics_met}/{metrics_total}",
+      "**Overall attainment:** {overall_percent_styled}",
+      "**Targets met:** {targets_met_styled}",
       "",
       "{performance_summary}",
       "",
@@ -143,7 +157,7 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
       "To: {user_name}",
       "District: {working_district}",
       "",
-      "Subject: FORMAL WARNING FOR NON-PERFORMANCE",
+      "**Subject: FORMAL WARNING FOR NON-PERFORMANCE**",
       "",
       "Dear {user_name},",
       "",
@@ -151,8 +165,8 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
       "",
       "{performance_summary}",
       "",
-      "Overall attainment: {overall_percent}%",
-      "Targets met: {metrics_met}/{metrics_total}",
+      "**Overall attainment:** {overall_percent_styled}",
+      "**Targets met:** {targets_met_styled}",
       "",
       "You are required to resume your duties immediately and demonstrate commitment to your assigned responsibilities.",
       "",
@@ -178,8 +192,8 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
       "",
       "Here is your {user_role} progress for {month_label} so far:",
       "",
-      "Overall attainment: {overall_percent}%",
-      "Targets met: {metrics_met}/{metrics_total}",
+      "**Overall attainment:** {overall_percent_styled}",
+      "**Targets met:** {targets_met_styled}",
       "",
       "{performance_summary}",
       "",
@@ -316,8 +330,13 @@ function varsFromReportRow(
     working_district: row.coa.workingDistrict ?? "—",
     ...dateVars(period.month, period),
     overall_percent: String(row.overallPercent),
+    overall_percent_styled: emailStyledPercent(row.overallPercent),
     metrics_met: String(row.metricsMet),
     metrics_total: String(row.metricsTotal),
+    targets_met_styled: emailStyledFraction(
+      row.metricsMet,
+      row.metricsTotal,
+    ),
     performance_summary: summary || "No metrics configured.",
     dashboard_url: dashboardUrl(),
   };
@@ -342,8 +361,10 @@ function varsFromUser(
     working_district: user.workingDistrict ?? "—",
     ...dateVars(period.month, period),
     overall_percent: "—",
+    overall_percent_styled: "—",
     metrics_met: "—",
     metrics_total: "—",
+    targets_met_styled: "—",
     performance_summary: "Performance metrics are only available for COAs.",
     dashboard_url: dashboardUrl(),
   };

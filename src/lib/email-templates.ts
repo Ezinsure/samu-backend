@@ -99,6 +99,69 @@ export function emailCallout(
 </table>`;
 }
 
+const EMAIL_TONE = {
+  good: "#15803d",
+  warn: "#b45309",
+  bad: "#b91c1c",
+} as const;
+
+function toneForPercent(value: number): keyof typeof EMAIL_TONE {
+  if (value >= 70) return "good";
+  if (value >= 40) return "warn";
+  return "bad";
+}
+
+/**
+ * Server-only markers for colored metrics in HTML.
+ * Survive escapeHtml; never accept free-form HTML from authors.
+ */
+export function emailStyledPercent(value: number | string): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  return `{{STYLE:pct:${Math.round(n)}}}`;
+}
+
+export function emailStyledFraction(
+  met: number | string,
+  total: number | string,
+): string {
+  const a = Number(met);
+  const b = Number(total);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return `${met}/${total}`;
+  return `{{STYLE:fraction:${Math.round(a)}:${Math.round(b)}}}`;
+}
+
+/** Strip compose markup / style markers for the plain-text MIME part. */
+export function stripEmailMarkupForText(bodyText: string): string {
+  return bodyText
+    .replace(/\{\{STYLE:pct:(-?\d+)\}\}/g, "$1%")
+    .replace(/\{\{STYLE:fraction:(-?\d+):(-?\d+)\}\}/g, "$1/$2")
+    .replace(/\*\*(.+?)\*\*/g, "$1");
+}
+
+/**
+ * After HTML escaping: allow **bold** and server style markers only.
+ */
+export function applyEmailInlineMarkup(escapedHtml: string): string {
+  return escapedHtml
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\{\{STYLE:pct:(-?\d+)\}\}/g, (_m, raw: string) => {
+      const n = Number(raw);
+      const color = EMAIL_TONE[toneForPercent(n)];
+      return `<span style="color:${color};font-weight:700">${n}%</span>`;
+    })
+    .replace(
+      /\{\{STYLE:fraction:(-?\d+):(-?\d+)\}\}/g,
+      (_m, metRaw: string, totalRaw: string) => {
+        const met = Number(metRaw);
+        const total = Number(totalRaw);
+        const pct = total > 0 ? (met / total) * 100 : 0;
+        const color = EMAIL_TONE[toneForPercent(pct)];
+        return `<span style="color:${color};font-weight:700">${met}/${total}</span>`;
+      },
+    );
+}
+
 /** Convert plain text (blank-line paragraphs) into branded body HTML. */
 export function textToEmailBodyHtml(bodyText: string): string {
   const paragraphs = bodyText
@@ -110,7 +173,9 @@ export function textToEmailBodyHtml(bodyText: string): string {
   }
   return paragraphs
     .map((block, index) => {
-      const withBreaks = escapeHtml(block).replace(/\n/g, "<br/>");
+      const withBreaks = applyEmailInlineMarkup(
+        escapeHtml(block).replace(/\n/g, "<br/>"),
+      );
       const margin = index === paragraphs.length - 1 ? "0" : "0 0 14px";
       return `<p style="margin:${margin};font-size:15px;line-height:1.6;color:${BRAND.ink}">${withBreaks}</p>`;
     })
@@ -205,7 +270,8 @@ export function brandedTextEmail(input: {
   eyebrow?: string;
   headerTitle?: string;
 }): MailMessage {
-  const text = `${input.bodyText.trim()}\n\n— ${BRAND.company} / ${BRAND.product}`;
+  const plain = stripEmailMarkupForText(input.bodyText.trim());
+  const text = `${plain}\n\n— ${BRAND.company} / ${BRAND.product}`;
   return brandedMail({
     to: input.to,
     subject: input.subject,
