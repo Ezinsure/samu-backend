@@ -4,6 +4,7 @@ import { monthSchema } from "../coa-performance/coa-performance.schemas.js";
 export const AUDIENCE_PRESET_KEYS = [
   "active_coas",
   "coa_zero_performance",
+  "coa_positive_performance",
   "coa_at_risk",
   "active_tcs",
   "all_active_users",

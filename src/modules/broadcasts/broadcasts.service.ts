@@ -1,4 +1,4 @@
-import type { Prisma, UserRole } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env.js";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
@@ -8,6 +8,10 @@ import { prisma } from "../../lib/prisma.js";
 import { isHoStaff } from "../../lib/roles.js";
 import type { AuthUser } from "../../types/express.js";
 import { getAdminMonthReport } from "../coa-performance/coa-performance.service.js";
+import {
+  listAudiencePresetMeta,
+  resolveAudienceUsers,
+} from "./broadcast-audience.registry.js";
 import type {
   AudienceFilterInput,
   CreateBroadcastInput,
@@ -85,7 +89,7 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
     description:
       "Personalized monthly attainment email with overall %, targets met, and metric breakdown.",
     category: "performance",
-    suggestedAudience: "active_coas",
+    suggestedAudience: "coa_positive_performance",
     subject: "Your SAMU performance for {month_label}",
     body: [
       "Hello {user_name},",
@@ -192,56 +196,8 @@ function dateVars(month: string): Record<string, string> {
   };
 }
 
-export const AUDIENCE_PRESETS: Array<{
-  key: (typeof AUDIENCE_PRESET_KEYS)[number];
-  label: string;
-  description: string;
-  needsMonth: boolean;
-  allowsUserPick: boolean;
-}> = [
-  {
-    key: "active_coas",
-    label: "All active COAs",
-    description: "Every active Community Opportunity Associate.",
-    needsMonth: false,
-    allowsUserPick: false,
-  },
-  {
-    key: "coa_zero_performance",
-    label: "COAs at 0% overall",
-    description: "Active COAs with 0% overall attainment for the selected month.",
-    needsMonth: true,
-    allowsUserPick: false,
-  },
-  {
-    key: "coa_at_risk",
-    label: "COAs at risk (<40%)",
-    description: "Active COAs under 40% overall for the selected month.",
-    needsMonth: true,
-    allowsUserPick: false,
-  },
-  {
-    key: "active_tcs",
-    label: "All active TCs",
-    description: "Every active Territory Coordinator.",
-    needsMonth: false,
-    allowsUserPick: false,
-  },
-  {
-    key: "all_active_users",
-    label: "All active staff",
-    description: "Every active SAMU user account (all roles).",
-    needsMonth: false,
-    allowsUserPick: false,
-  },
-  {
-    key: "selected_users",
-    label: "Selected users",
-    description: "Pick specific people from the directory.",
-    needsMonth: false,
-    allowsUserPick: true,
-  },
-];
+/** Meta from the audience registry (scalable filter source of truth). */
+export const AUDIENCE_PRESETS = listAudiencePresetMeta();
 
 const ROLE_LABELS: Record<string, string> = {
   ADMIN: "Administrator",
@@ -337,92 +293,24 @@ async function resolveRecipients(
   month: string,
   filter: AudienceFilterInput,
 ): Promise<Recipient[]> {
-  const reportNeeded =
-    filter.preset === "active_coas" ||
-    filter.preset === "coa_zero_performance" ||
-    filter.preset === "coa_at_risk" ||
-    filter.preset === "selected_users";
-
-  const report = reportNeeded
-    ? await getAdminMonthReport(actor, month)
-    : null;
-  const reportById = new Map(
-    (report?.rows ?? []).map((row) => [row.coa.id, row] as const),
-  );
-
-  if (
-    filter.preset === "active_coas" ||
-    filter.preset === "coa_zero_performance" ||
-    filter.preset === "coa_at_risk"
-  ) {
-    let rows = report!.rows;
-    if (filter.preset === "coa_zero_performance") {
-      rows = rows.filter((r) => r.overallPercent === 0);
-    } else if (filter.preset === "coa_at_risk") {
-      rows = rows.filter((r) => r.overallPercent < 40);
-    }
-    return rows.map((row) => ({
-      id: row.coa.id,
-      name: row.coa.name,
-      email: row.coa.email,
-      role: "COMMUNITY_OPPORTUNITY_ASSOCIATE",
-      workingDistrict: row.coa.workingDistrict,
-      vars: varsFromReportRow(row, month),
-    }));
-  }
-
-  let roleFilter: UserRole[] | undefined;
-  if (filter.preset === "active_tcs") {
-    roleFilter = ["TERRITORY_COORDINATOR"];
-  } else if (filter.preset === "all_active_users") {
-    roleFilter = undefined;
-  } else if (filter.preset === "selected_users") {
-    const users = await prisma.user.findMany({
-      where: {
-        id: { in: filter.userIds ?? [] },
-        status: "active",
-      },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        workingDistrict: true,
-      },
-      orderBy: { name: "asc" },
-    });
-    return users.map((u) => ({
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      role: u.role,
-      workingDistrict: u.workingDistrict ?? undefined,
-      vars: varsFromUser(u, month, reportById.get(u.id)),
-    }));
-  }
-
-  const users = await prisma.user.findMany({
-    where: {
-      status: "active",
-      ...(roleFilter ? { role: { in: roleFilter } } : {}),
-    },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      role: true,
-      workingDistrict: true,
-    },
-    orderBy: { name: "asc" },
-  });
-
+  const users = await resolveAudienceUsers(actor, month, filter);
   return users.map((u) => ({
     id: u.id,
     name: u.name,
     email: u.email,
     role: u.role,
-    workingDistrict: u.workingDistrict ?? undefined,
-    vars: varsFromUser(u, month, reportById.get(u.id)),
+    workingDistrict: u.workingDistrict,
+    vars: varsFromUser(
+      {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        workingDistrict: u.workingDistrict ?? null,
+      },
+      month,
+      u.performance,
+    ),
   }));
 }
 
@@ -469,7 +357,7 @@ export function getBroadcastMeta() {
     BROADCAST_TEMPLATES[0]!;
   return {
     placeholders: BROADCAST_PLACEHOLDERS,
-    audiencePresets: AUDIENCE_PRESETS,
+    audiencePresets: listAudiencePresetMeta(),
     templates: BROADCAST_TEMPLATES,
     defaultTemplateKey: defaultTemplate.key,
     /** @deprecated prefer templates[] — kept for older clients */
