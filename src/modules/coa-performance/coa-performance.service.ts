@@ -1472,11 +1472,12 @@ export function adminEvidenceToCsv(
 ): string {
   const header = [
     "clientName",
-    "phone",
+    "clientPhone",
+    "fourGServiceNumber",
     "email",
     "nidNumber",
     "accountRef",
-    "simNumber",
+    "simSerial",
     "completionStatus",
     "metric",
     "variant",
@@ -1495,10 +1496,16 @@ export function adminEvidenceToCsv(
     return raw;
   };
 
-  const lines = rows.map((row) =>
-    [
+  const lines = rows.map((row) => {
+    const fourGServiceNumber =
+      row.data &&
+      typeof row.data.fourGServiceNumber === "string"
+        ? row.data.fourGServiceNumber
+        : undefined;
+    return [
       escape(row.fullName),
       escape(row.phone),
+      escape(fourGServiceNumber),
       escape(row.email),
       escape(row.nidNumber),
       escape(row.accountRef),
@@ -1513,8 +1520,8 @@ export function adminEvidenceToCsv(
       escape(row.month),
       escape(row.createdAt),
       escape(row.contractStorageKeys.join("|")),
-    ].join(","),
-  );
+    ].join(",");
+  });
 
   return `${header}\n${lines.join("\n")}\n`;
 }

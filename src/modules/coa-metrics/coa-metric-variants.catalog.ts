@@ -91,19 +91,27 @@ const ROUTER_FIELDS: CoaVariantFieldDef[] = [
     required: true,
   },
   {
+    key: "phone",
+    label: "Client phone number",
+    type: "phone",
+    required: true,
+    mapsTo: "phone",
+    placeholder: "Client’s personal mobile (07…)",
+  },
+  {
+    key: "fourGServiceNumber",
+    label: "4G SIM number",
+    type: "phone",
+    required: true,
+    placeholder: "Service number on the 4G SIM given with this router",
+  },
+  {
     key: "fourGNumber",
     label: "4G SIM serial",
     type: "text",
     required: true,
     mapsTo: "simNumber",
-    placeholder: "SIM serial given with this router",
-  },
-  {
-    key: "phone",
-    label: "Phone number",
-    type: "phone",
-    required: true,
-    mapsTo: "phone",
+    placeholder: "SIM serial from stock given with this router",
   },
   {
     key: "agentName",
@@ -139,7 +147,7 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
     key: "sim",
     label: "Mobile SIM internet",
     description:
-      "Partner activation for a normal 4G SIM — client name, phone, ID document, SIM agreement, and SIM serial from stock.",
+      "Partner activation for a normal 4G SIM — client name, client phone, 4G SIM number, ID document, SIM agreement, and SIM serial from stock.",
     sortOrder: 10,
     enabled: true,
     fieldSchema: [
@@ -152,10 +160,18 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
       },
       {
         key: "phone",
-        label: "Phone number",
+        label: "Client phone number",
         type: "phone",
         required: true,
         mapsTo: "phone",
+        placeholder: "Client’s personal mobile (07…)",
+      },
+      {
+        key: "fourGServiceNumber",
+        label: "4G SIM number",
+        type: "phone",
+        required: true,
+        placeholder: "Service number on the 4G SIM sold to this client",
       },
       {
         key: "nationalIdDocument",
@@ -179,7 +195,7 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
         type: "text",
         required: true,
         mapsTo: "simNumber",
-        placeholder: "Enter the SIM serial sold to this customer",
+        placeholder: "SIM serial from your on-hand stock",
       },
     ],
   },
@@ -188,7 +204,7 @@ export const COA_METRIC_VARIANT_CATALOG: CoaMetricVariantSeed[] = [
     key: "router",
     label: "Router",
     description:
-      "Router activation (HBB or OBB) — customer, router serial, signed contract, GPS, 4G SIM serial, and speed.",
+      "Router activation (HBB or OBB) — customer, client phone, router serial, 4G SIM number + serial, signed contract, GPS, and speed.",
     sortOrder: 20,
     enabled: true,
     fieldSchema: ROUTER_FIELDS,
