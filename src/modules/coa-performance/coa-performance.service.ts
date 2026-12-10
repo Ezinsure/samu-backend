@@ -56,6 +56,13 @@ function canLogPerformance(role: AuthUser["role"]): boolean {
   );
 }
 
+/** Upload docs/GPS for performance or sales evidence (includes TCs). */
+function canUploadEvidence(role: AuthUser["role"]): boolean {
+  return (
+    canLogPerformance(role) || role === "TERRITORY_COORDINATOR"
+  );
+}
+
 /** @deprecated Prefer canLogPerformance / hasPerformanceTargets. */
 function canActAsCoa(role: AuthUser["role"]): boolean {
   return canLogPerformance(role);
@@ -1110,7 +1117,7 @@ export async function uploadGpsPhoto(
   },
   actor: AuthUser,
 ) {
-  if (!canActAsCoa(actor.role)) throw errors.forbidden();
+  if (!canUploadEvidence(actor.role)) throw errors.forbidden();
   if (!ALLOWED_EVIDENCE_TYPES.has(file.mimetype)) {
     throw errors.badRequest("Only JPEG, PNG, or WebP images are allowed");
   }
@@ -1150,7 +1157,7 @@ export async function uploadClientDocument(
   },
   actor: AuthUser,
 ) {
-  if (!canActAsCoa(actor.role)) throw errors.forbidden();
+  if (!canUploadEvidence(actor.role)) throw errors.forbidden();
   if (!ALLOWED_CLIENT_DOC_TYPES.has(file.mimetype)) {
     throw errors.badRequest("Only PDF, JPEG, PNG, or WebP files are allowed");
   }
@@ -1180,8 +1187,7 @@ export async function getClientDocumentViewUrl(
   actor: AuthUser,
 ) {
   if (
-    !canActAsCoa(actor.role) &&
-    actor.role !== "OPERATIONS_MANAGER" &&
+    !canUploadEvidence(actor.role) &&
     actor.role !== "MD_VIEWER"
   ) {
     throw errors.forbidden();
@@ -1190,8 +1196,11 @@ export async function getClientDocumentViewUrl(
   if (!key || !key.startsWith("coa-client-docs/")) {
     throw errors.badRequest("Invalid document key");
   }
-  // COAs may only open docs they uploaded (key embeds uploader id after prefix).
-  if (actor.role === "COMMUNITY_OPPORTUNITY_ASSOCIATE") {
+  // Field roles may only open docs they uploaded (key embeds uploader id after prefix).
+  if (
+    actor.role === "COMMUNITY_OPPORTUNITY_ASSOCIATE" ||
+    actor.role === "TERRITORY_COORDINATOR"
+  ) {
     const parts = key.split("/");
     const uploaderId = parts[1];
     if (uploaderId !== actor.id) throw errors.forbidden();
