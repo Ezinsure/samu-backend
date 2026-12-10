@@ -55,12 +55,20 @@ const ACTORS = [
   "OPERATIONS_MANAGER",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
 ] as const;
+/** Sales + performance evidence uploads (TCs record sales with the same docs). */
+const EVIDENCE_UPLOADERS = [
+  "ADMIN",
+  "OPERATIONS_MANAGER",
+  "COMMUNITY_OPPORTUNITY_ASSOCIATE",
+  "TERRITORY_COORDINATOR",
+] as const;
 const HO_STAFF = ["ADMIN", "OPERATIONS_MANAGER"] as const;
 const FILE_VIEWERS = [
   "ADMIN",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
   "OPERATIONS_MANAGER",
   "MD_VIEWER",
+  "TERRITORY_COORDINATOR",
 ] as const;
 
 coaPerformanceRouter.get(
@@ -271,7 +279,7 @@ coaPerformanceRouter.post(
   "/gps-photos",
   writeLimiter,
   requireWrite,
-  requireRoles(...ACTORS),
+  requireRoles(...EVIDENCE_UPLOADERS),
   upload.single("file"),
   async (req, res, next) => {
     try {
@@ -298,7 +306,7 @@ coaPerformanceRouter.post(
   "/client-docs",
   writeLimiter,
   requireWrite,
-  requireRoles(...ACTORS),
+  requireRoles(...EVIDENCE_UPLOADERS),
   upload.single("file"),
   async (req, res, next) => {
     try {
