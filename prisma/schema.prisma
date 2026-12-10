@@ -724,6 +724,12 @@ model Sale {
   /// Optional stock units consumed by this internet sale.
   simStockUnitId     String?             @map("sim_stock_unit_id")
   routerStockUnitId  String?             @map("router_stock_unit_id")
+  /// Metric variant used when this sale also writes COA performance evidence.
+  variantKey         String?             @map("variant_key")
+  /// Snapshot of normalized evidence client payload (docs, GPS, extra fields).
+  evidenceData       Json?               @map("evidence_data")
+  performanceEntryId String?             @map("performance_entry_id")
+  evidenceClientId   String?             @map("evidence_client_id")
   customerReturnedAt DateTime?           @map("customer_returned_at")
   customerReturnReason String?           @map("customer_return_reason")
   createdAt          DateTime            @default(now()) @map("created_at")
@@ -742,6 +748,8 @@ model Sale {
   @@index([onboardingId])
   @@index([simStockUnitId])
   @@index([routerStockUnitId])
+  @@index([performanceEntryId])
+  @@index([evidenceClientId])
   @@map("sales")
 }
 

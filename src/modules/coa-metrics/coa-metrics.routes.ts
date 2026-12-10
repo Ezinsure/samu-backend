@@ -15,6 +15,8 @@ const READERS = [
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
   "OPERATIONS_MANAGER",
   "MD_VIEWER",
+  /** TCs need variant field schemas when recording internet/smartphone sales. */
+  "TERRITORY_COORDINATOR",
 ] as const;
 
 const metricsWriteLimiter = rateLimit({

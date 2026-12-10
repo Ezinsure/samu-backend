@@ -15,7 +15,8 @@ function canReadCatalog(role: AuthUser["role"]): boolean {
     role === "ADMIN" ||
     role === "COMMUNITY_OPPORTUNITY_ASSOCIATE" ||
     role === "OPERATIONS_MANAGER" ||
-    role === "MD_VIEWER"
+    role === "MD_VIEWER" ||
+    role === "TERRITORY_COORDINATOR"
   );
 }
 
