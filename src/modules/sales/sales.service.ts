@@ -5,9 +5,18 @@ import { logger } from "../../lib/logger.js";
 import { prisma } from "../../lib/prisma.js";
 import { isNationalReader } from "../../lib/tc-scope.js";
 import type { AuthUser } from "../../types/express.js";
+import {
+  getVariant,
+  normalizeClientForVariant,
+  type NormalizedClientRow,
+} from "../coa-metrics/coa-metric-variants.service.js";
 import { bindSerialFromHolderBalance } from "../stock/stock-balance.service.js";
 import { consumeUnits, restoreUnitsForRef } from "../stock/stock-sales.service.js";
-import type { SaleInput, SaleListQuery } from "./sales.schemas.js";
+import {
+  saleMetricForCategory,
+  type SaleInput,
+  type SaleListQuery,
+} from "./sales.schemas.js";
 
 export type PublicSale = {
   id: string;
@@ -29,6 +38,10 @@ export type PublicSale = {
   tcName?: string;
   simStockUnitId?: string;
   routerStockUnitId?: string;
+  variantKey?: string;
+  evidenceData?: Record<string, unknown>;
+  performanceEntryId?: string;
+  evidenceClientId?: string;
   customerReturnedAt?: string;
   customerReturnReason?: string;
 };
@@ -41,7 +54,19 @@ function canWriteCoap(role: AuthUser["role"]): boolean {
   );
 }
 
+function monthFromSoldAt(soldAt: Date): string {
+  const y = soldAt.getUTCFullYear();
+  const m = String(soldAt.getUTCMonth() + 1).padStart(2, "0");
+  return `${y}-${m}`;
+}
+
 function toPublic(row: Sale, tcName?: string): PublicSale {
+  const evidenceData =
+    row.evidenceData &&
+    typeof row.evidenceData === "object" &&
+    !Array.isArray(row.evidenceData)
+      ? (row.evidenceData as Record<string, unknown>)
+      : undefined;
   return {
     id: row.id,
     tcUserId: row.tcUserId,
@@ -66,6 +91,10 @@ function toPublic(row: Sale, tcName?: string): PublicSale {
     tcName,
     simStockUnitId: row.simStockUnitId ?? undefined,
     routerStockUnitId: row.routerStockUnitId ?? undefined,
+    variantKey: row.variantKey ?? undefined,
+    evidenceData,
+    performanceEntryId: row.performanceEntryId ?? undefined,
+    evidenceClientId: row.evidenceClientId ?? undefined,
     customerReturnedAt: row.customerReturnedAt?.toISOString(),
     customerReturnReason: row.customerReturnReason ?? undefined,
   };
@@ -121,6 +150,74 @@ async function assertOptionalRefs(
     });
     if (!caseRow) throw errors.badRequest("onboardingId does not exist");
   }
+}
+
+async function normalizeSaleEvidence(
+  input: SaleInput,
+): Promise<{
+  metricKey: string;
+  variantKey: string;
+  client: NormalizedClientRow;
+} | null> {
+  const mapping = saleMetricForCategory(input.productCategory);
+  if (!mapping) return null;
+
+  const variantKey = input.variantKey?.trim() ?? "";
+  if (!mapping.allowedVariants.includes(variantKey)) {
+    throw errors.badRequest(
+      `variantKey must be one of: ${mapping.allowedVariants.join(", ")}`,
+    );
+  }
+  if (!input.evidence) {
+    throw errors.badRequest("Client evidence fields are required for this product");
+  }
+
+  const variant = await getVariant(mapping.metricKey, variantKey);
+  const client = normalizeClientForVariant(
+    {
+      ...input.evidence,
+      // Prefer explicit commercial customer fields when mapsTo is missing.
+      fullName: input.evidence.fullName ?? input.customerName,
+      phone: input.evidence.phone ?? input.customerPhone,
+      variantKey,
+    },
+    variant.fieldSchema,
+    variant.key,
+    0,
+  );
+
+  if (mapping.metricKey === "internet_subscriptions") {
+    if (variantKey === "sim") {
+      if (!client.stockUnitIds.length && !client.simNumber?.trim()) {
+        throw errors.badRequest("Enter the SIM serial sold to this customer");
+      }
+    } else if (!client.stockUnitIds.length) {
+      const routerSerial =
+        typeof client.data?.routerSerial === "string"
+          ? client.data.routerSerial.trim()
+          : "";
+      if (client.manualSerial) {
+        if (routerSerial.length < 3) {
+          throw errors.badRequest("Enter the router serial manually");
+        }
+        if (!client.simNumber?.trim()) {
+          throw errors.badRequest(
+            "Enter the 4G SIM serial given with this router",
+          );
+        }
+      } else {
+        throw errors.badRequest("Pick the router serial from your stock");
+      }
+    }
+  }
+
+  if (mapping.metricKey === "smartphone_installments") {
+    if (!client.stockUnitIds.length) {
+      throw errors.badRequest("Pick the smartphone serial from your stock");
+    }
+  }
+
+  return { metricKey: mapping.metricKey, variantKey, client };
 }
 
 /**
@@ -202,41 +299,205 @@ export async function createSale(
   const tcUserId = await resolveTcUserId(input, viewer);
   await assertOptionalRefs(input.leadId, input.onboardingId);
 
+  const evidenceNorm = await normalizeSaleEvidence(input);
+  const soldAt = new Date(input.soldAt);
+  const month = monthFromSoldAt(soldAt);
+
+  // Legacy internet path without schema evidence (should not happen after FE update).
   if (
+    !evidenceNorm &&
     input.productCategory === "internet_4g" &&
     !input.simStockUnitId &&
     !input.simSerial?.trim()
   ) {
-    throw errors.badRequest(
-      "Enter the 4G SIM serial sold to this customer",
-    );
+    throw errors.badRequest("Enter the 4G SIM serial sold to this customer");
   }
 
   const id = `sale-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const row = await prisma.$transaction(async (tx) => {
     let simStockUnitId = input.simStockUnitId ?? null;
+    let routerStockUnitId = input.routerStockUnitId ?? null;
+    let smartphoneStockUnitId: string | null = null;
+    const consumedUnitIds: string[] = [];
 
-    if (input.simSerial?.trim() && !simStockUnitId) {
-      const simType = await tx.stockItemType.findUnique({
-        where: { key: "sim_4g" },
+    const client = evidenceNorm?.client;
+    const variantKey = evidenceNorm?.variantKey;
+    const metricKey = evidenceNorm?.metricKey;
+
+    if (client && variantKey && metricKey === "internet_subscriptions") {
+      const stockUnitIds = [...client.stockUnitIds];
+      let simSerial = client.simNumber?.trim() || input.simSerial?.trim() || "";
+
+      const pickedUnits =
+        stockUnitIds.length > 0
+          ? await tx.stockUnit.findMany({
+              where: { id: { in: stockUnitIds } },
+              include: { type: true },
+            })
+          : [];
+      const alreadyHasSim = pickedUnits.some((u) => u.type.key === "sim_4g");
+      const routerFromPick = pickedUnits.find(
+        (u) => u.type.key === "router" || u.type.key.startsWith("router_"),
+      );
+      if (routerFromPick) routerStockUnitId = routerFromPick.id;
+
+      if (simSerial && !alreadyHasSim) {
+        const simType = await tx.stockItemType.findUnique({
+          where: { key: "sim_4g" },
+        });
+        if (!simType) throw errors.badRequest("4G SIM type is not configured");
+        if (simType.trackingMode === "quantity") {
+          const bound = await bindSerialFromHolderBalance(tx, {
+            type: simType,
+            holderUserId: tcUserId,
+            serial: simSerial,
+            actor: viewer,
+            refType: "sale",
+            refId: id,
+            note: `Sale ${input.productName.trim()}`,
+          });
+          stockUnitIds.push(bound.id);
+          simStockUnitId = bound.id;
+          simSerial = bound.serial;
+        }
+      } else if (alreadyHasSim) {
+        const sim = pickedUnits.find((u) => u.type.key === "sim_4g");
+        if (sim) simStockUnitId = sim.id;
+      }
+
+      for (const uid of stockUnitIds) {
+        if (!consumedUnitIds.includes(uid)) consumedUnitIds.push(uid);
+      }
+
+      // Sync normalized client stock + serials for evidence row.
+      client.stockUnitIds = stockUnitIds;
+      client.simNumber = simSerial || client.simNumber;
+      if (routerFromPick && client.data) {
+        client.data = {
+          ...client.data,
+          routerSerial: routerFromPick.serial,
+        };
+      }
+    } else if (client && metricKey === "smartphone_installments") {
+      const stockUnitIds = [...client.stockUnitIds];
+      const units = await tx.stockUnit.findMany({
+        where: { id: { in: stockUnitIds } },
+        include: { type: true },
       });
-      if (!simType) throw errors.badRequest("4G SIM type is not configured");
-      const unit = await bindSerialFromHolderBalance(tx, {
-        type: simType,
-        holderUserId: tcUserId,
-        serial: input.simSerial,
-        actor: viewer,
-        refType: "sale",
-        refId: id,
-        note: `Sale ${input.productName.trim()}`,
-      });
-      simStockUnitId = unit.id;
+      if (units.length !== 1 || units[0]?.type.key !== "smartphone") {
+        throw errors.badRequest(
+          "Pick exactly one smartphone from your on-hand stock",
+        );
+      }
+      smartphoneStockUnitId = units[0]!.id;
+      consumedUnitIds.push(smartphoneStockUnitId);
+      const phone = units[0]!;
+      const attrs =
+        phone.attributes &&
+        typeof phone.attributes === "object" &&
+        !Array.isArray(phone.attributes)
+          ? (phone.attributes as Record<string, unknown>)
+          : {};
+      client.data = {
+        ...((client.data as Record<string, unknown> | null) ?? {}),
+        smartphoneSerial: phone.serial,
+        brand: typeof attrs.brand === "string" ? attrs.brand : undefined,
+        model: typeof attrs.model === "string" ? attrs.model : undefined,
+      };
+    } else {
+      // Legacy internet sale without full evidence schema.
+      if (input.simSerial?.trim() && !simStockUnitId) {
+        const simType = await tx.stockItemType.findUnique({
+          where: { key: "sim_4g" },
+        });
+        if (!simType) throw errors.badRequest("4G SIM type is not configured");
+        const unit = await bindSerialFromHolderBalance(tx, {
+          type: simType,
+          holderUserId: tcUserId,
+          serial: input.simSerial,
+          actor: viewer,
+          refType: "sale",
+          refId: id,
+          note: `Sale ${input.productName.trim()}`,
+        });
+        simStockUnitId = unit.id;
+      }
+
+      const unitIds = [
+        simStockUnitId && !input.simSerial?.trim() ? simStockUnitId : null,
+        input.routerStockUnitId,
+      ].filter((uid): uid is string => Boolean(uid));
+      for (const uid of unitIds) consumedUnitIds.push(uid);
+      if (simStockUnitId && input.simSerial?.trim()) {
+        // Bound serial unit already sold via bindSerialFromHolderBalance path —
+        // still include for consume if status not sold yet.
+        if (!consumedUnitIds.includes(simStockUnitId)) {
+          consumedUnitIds.push(simStockUnitId);
+        }
+      }
     }
 
-    const unitIds = [
-      simStockUnitId && !input.simSerial?.trim() ? simStockUnitId : null,
-      input.routerStockUnitId,
-    ].filter((uid): uid is string => Boolean(uid));
+    let performanceEntryId: string | null = null;
+    let evidenceClientId: string | null = null;
+    let evidenceSnapshot: Prisma.InputJsonValue | undefined;
+
+    if (client && variantKey && metricKey) {
+      const metric = await tx.coaMetric.findUnique({
+        where: { key: metricKey },
+        select: { id: true, label: true, enabled: true },
+      });
+      if (!metric || !metric.enabled) {
+        throw errors.badRequest("Matching COA metric is unavailable");
+      }
+
+      const entry = await tx.coaPerformanceEntry.create({
+        data: {
+          metricId: metric.id,
+          coaUserId: tcUserId,
+          month,
+          notes:
+            input.notes?.trim() ||
+            `Recorded from sale ${id}`,
+        },
+      });
+      performanceEntryId = entry.id;
+
+      const evidenceRow = await tx.coaEvidenceClient.create({
+        data: {
+          entryId: entry.id,
+          fullName: client.fullName,
+          phone: client.phone,
+          email: client.email,
+          nidNumber: client.nidNumber,
+          accountRef: client.accountRef,
+          simNumber: client.simNumber,
+          variantKey: client.variantKey,
+          data: (client.data ?? undefined) as Prisma.InputJsonValue | undefined,
+          gpsLat: client.gpsLat,
+          gpsLng: client.gpsLng,
+          gpsPhotoKey: client.gpsPhotoKey,
+          stockUnitIds: client.stockUnitIds,
+          completionStatus: "complete",
+        },
+      });
+      evidenceClientId = evidenceRow.id;
+      evidenceSnapshot = {
+        fullName: client.fullName,
+        phone: client.phone,
+        email: client.email,
+        nidNumber: client.nidNumber,
+        accountRef: client.accountRef,
+        simNumber: client.simNumber,
+        variantKey: client.variantKey,
+        data: client.data,
+        gpsLat: client.gpsLat,
+        gpsLng: client.gpsLng,
+        gpsPhotoKey: client.gpsPhotoKey,
+        stockUnitIds: client.stockUnitIds,
+        manualSerial: client.manualSerial ?? false,
+        metricKey,
+      } as Prisma.InputJsonValue;
+    }
 
     const created = await tx.sale.create({
       data: {
@@ -256,31 +517,59 @@ export async function createSale(
         geoProvince: input.geo.province,
         geoDistrict: input.geo.district,
         geoSector: input.geo.sector,
-        soldAt: new Date(input.soldAt),
+        soldAt,
         notes: input.notes?.trim() || null,
         simStockUnitId,
-        routerStockUnitId: input.routerStockUnitId ?? null,
+        routerStockUnitId: routerStockUnitId ?? null,
+        variantKey: variantKey ?? null,
+        evidenceData: evidenceSnapshot,
+        performanceEntryId,
+        evidenceClientId,
       },
       include: { tcUser: { select: { name: true } } },
     });
 
-    if (unitIds.length > 0) {
-      await consumeUnits(tx, {
-        unitIds,
-        actor: viewer,
-        refType: "sale",
-        refId: created.id,
-        requiredHolderId: tcUserId,
-        allowedTypeKeys: ["sim_4g", "router", "router_hbb", "router_obb"],
-        note: `Sale ${created.productName}`,
+    const uniqueConsume = [...new Set(consumedUnitIds)].filter(Boolean);
+    if (uniqueConsume.length > 0) {
+      const units = await tx.stockUnit.findMany({
+        where: { id: { in: uniqueConsume } },
+        select: { id: true, status: true },
       });
+      const toConsume = units
+        .filter((u) => u.status !== "sold")
+        .map((u) => u.id);
+      if (toConsume.length > 0) {
+        await consumeUnits(tx, {
+          unitIds: toConsume,
+          actor: viewer,
+          refType: "sale",
+          refId: created.id,
+          requiredHolderId: tcUserId,
+          allowedTypeKeys: [
+            "sim_4g",
+            "router",
+            "router_hbb",
+            "router_obb",
+            "smartphone",
+          ],
+          note: `Sale ${created.productName}`,
+        });
+      }
     }
+
+    // Keep smartphone id on evidence only (Sale model has no smartphone column).
+    void smartphoneStockUnitId;
 
     return created;
   });
 
   logger.info(
-    { saleId: row.id, amountRwf: row.amountRwf, actorUserId: viewer.id },
+    {
+      saleId: row.id,
+      amountRwf: row.amountRwf,
+      actorUserId: viewer.id,
+      performanceEntryId: row.performanceEntryId,
+    },
     "Sale created",
   );
 
@@ -320,6 +609,35 @@ export async function updateSale(
   }
 
   await assertOptionalRefs(input.leadId, input.onboardingId);
+
+  // Evidence-linked sales keep their performance row; commercial fields update only.
+  if (existing.performanceEntryId) {
+    const row = await prisma.sale.update({
+      where: { id },
+      data: {
+        tcUserId,
+        serviceLine: input.serviceLine,
+        productCategory: input.productCategory,
+        productName: input.productName.trim(),
+        quantity: input.quantity,
+        amountRwf: input.amountRwf,
+        customerName: input.customerName.trim(),
+        customerPhone: input.customerPhone.trim(),
+        leadId: input.leadId ?? null,
+        onboardingId: input.onboardingId ?? null,
+        depositRwf: input.depositRwf ?? null,
+        installmentMonths: input.installmentMonths ?? null,
+        geoProvince: input.geo.province,
+        geoDistrict: input.geo.district,
+        geoSector: input.geo.sector,
+        soldAt: new Date(input.soldAt),
+        notes: input.notes?.trim() || null,
+      },
+      include: { tcUser: { select: { name: true } } },
+    });
+    logger.info({ saleId: id, actorUserId: viewer.id }, "Sale updated");
+    return toPublic(row, row.tcUser.name);
+  }
 
   if (input.productCategory === "internet_4g" && !input.simStockUnitId) {
     throw errors.badRequest(
