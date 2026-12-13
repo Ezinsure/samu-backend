@@ -273,6 +273,7 @@ export const listTransfersQuerySchema = z.object({
     .enum(["true", "false"])
     .optional()
     .transform((v) => v === "true"),
+  direction: z.enum(["incoming", "outgoing"]).optional(),
 });
 
 export const returnReasonSchema = z.enum([

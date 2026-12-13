@@ -267,7 +267,10 @@ function toPublicUnit(row: {
 }
 
 export async function listTypes(actor: AuthUser, opts?: { includeDisabled?: boolean }) {
-  requireAdmin(actor);
+  requireStockAccess(actor);
+  if (opts?.includeDisabled && !isInventoryAdmin(actor)) {
+    throw errors.forbidden("Only Admin or Operations Manager can list disabled types");
+  }
   await ensureStockItemTypes();
   const rows = await prisma.stockItemType.findMany({
     where: opts?.includeDisabled ? undefined : { enabled: true },
@@ -1298,13 +1301,20 @@ export async function getMyStockOverview(actor: AuthUser) {
     })
     .filter((row) => row.total > 0);
 
-  const [pendingIncoming, pendingQtyTransfers, holderBalances] =
+  const [pendingIncoming, pendingOutgoing, pendingQtyTransfers, holderBalances] =
     await Promise.all([
       prisma.stockTransfer.count({
         where: {
           kind: "assignment",
           status: "pending",
           toUserId: actor.id,
+        },
+      }),
+      prisma.stockTransfer.count({
+        where: {
+          kind: "assignment",
+          status: "pending",
+          fromUserId: actor.id,
         },
       }),
       // Quantity SIMs pending accept — reserved at warehouse, not yet on-hand.
@@ -1343,10 +1353,11 @@ export async function getMyStockOverview(actor: AuthUser) {
 
   let qtyHeld = 0;
   const quantityBalances = holderBalances.map((bal) => {
-    qtyHeld += bal.quantity;
+    const available = Math.max(0, bal.quantity - bal.reservedQuantity);
+    qtyHeld += available;
     return {
       type: bal.type,
-      quantity: bal.quantity,
+      quantity: available,
     };
   });
 
@@ -1355,18 +1366,19 @@ export async function getMyStockOverview(actor: AuthUser) {
 
   const byTypeWithQty = [...byType];
   for (const bal of holderBalances) {
+    const available = Math.max(0, bal.quantity - bal.reservedQuantity);
     const existing = byTypeWithQty.find((row) => row.type.id === bal.typeId);
     if (existing) {
-      existing.total += bal.quantity;
+      existing.total += available;
       existing.byStatus = {
         ...existing.byStatus,
-        with_holder: (existing.byStatus.with_holder ?? 0) + bal.quantity,
+        with_holder: (existing.byStatus.with_holder ?? 0) + available,
       };
     } else {
       byTypeWithQty.push({
         type: bal.type,
-        total: bal.quantity,
-        byStatus: { with_holder: bal.quantity },
+        total: available,
+        byStatus: { with_holder: available },
       });
     }
   }
@@ -1405,5 +1417,6 @@ export async function getMyStockOverview(actor: AuthUser) {
     byType: byTypeWithQty,
     quantityBalances,
     pendingIncoming,
+    pendingOutgoing,
   };
 }
