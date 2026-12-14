@@ -17,7 +17,9 @@ import {
   creditBalance,
   debitBalance,
   isQuantityTracked,
+  releaseHolderReservation,
   releaseWarehouseReservation,
+  reserveHolder,
   reserveWarehouse,
 } from "./stock-balance.service.js";
 import type {
@@ -53,6 +55,17 @@ function requireAdmin(actor: AuthUser) {
   if (!isAdmin(actor)) {
     throw errors.forbidden("Only Admin or Operations Manager can assign stock");
   }
+}
+
+function canCreateAssignment(actor: AuthUser) {
+  return isAdmin(actor) || isHolderRole(actor.role);
+}
+
+function rejectedSerialRestore(fromUserId: string | null) {
+  if (fromUserId) {
+    return { status: "with_holder" as const, holderUserId: fromUserId };
+  }
+  return { status: "in_warehouse" as const, holderUserId: null };
 }
 
 export function requireStockAccess(actor: AuthUser) {
@@ -193,11 +206,12 @@ export function summarizeTypes(
 }
 
 export async function listAssignableHolders(actor: AuthUser) {
-  requireAdmin(actor);
+  requireStockAccess(actor);
   const rows = await prisma.user.findMany({
     where: {
       role: { in: HOLDER_ROLES },
       status: "active",
+      ...(isHolderRole(actor.role) ? { id: { not: actor.id } } : {}),
     },
     select: {
       id: true,
@@ -224,25 +238,34 @@ async function createQuantityAssignment(input: {
   quantity: number;
   holder: { id: string; name: string; email: string };
   actor: AuthUser;
+  fromUserId?: string | null;
   note?: string;
   reasonCode?: string;
   meta?: RequestMeta;
 }) {
   const { type, quantity, holder, actor } = input;
+  const fromUserId = input.fromUserId ?? null;
+  const reasonCode =
+    input.reasonCode?.trim() ||
+    (fromUserId ? "peer_assign" : "warehouse_assign");
 
   const transferId = await prisma.$transaction(async (tx) => {
-    await reserveWarehouse(tx, type.id, quantity);
+    if (fromUserId) {
+      await reserveHolder(tx, type.id, fromUserId, quantity);
+    } else {
+      await reserveWarehouse(tx, type.id, quantity);
+    }
     const created = await tx.stockTransfer.create({
       data: {
         kind: "assignment",
         status: "pending",
-        fromUserId: null,
+        fromUserId,
         toUserId: holder.id,
         typeId: type.id,
         quantity,
         createdByUserId: actor.id,
         note: input.note?.trim() || null,
-        reasonCode: input.reasonCode?.trim() || "warehouse_assign",
+        reasonCode,
         events: {
           create: {
             type: "submitted",
@@ -252,6 +275,7 @@ async function createQuantityAssignment(input: {
             payload: {
               itemCount: quantity,
               toUserId: holder.id,
+              fromUserId,
               quantity,
               typeKey: type.key,
             },
@@ -264,10 +288,10 @@ async function createQuantityAssignment(input: {
         typeId: type.id,
         quantity,
         kind: "assign",
-        fromHolderId: null,
+        fromHolderId: fromUserId,
         toHolderId: holder.id,
         actorUserId: actor.id,
-        reasonCode: input.reasonCode?.trim() || "warehouse_assign",
+        reasonCode,
         note: input.note?.trim() || null,
         refType: "stock_transfer",
         refId: created.id,
@@ -326,7 +350,10 @@ export async function previewAssignment(
   input: PreviewAssignmentInput,
   actor: AuthUser,
 ) {
-  requireAdmin(actor);
+  if (!canCreateAssignment(actor)) {
+    throw errors.forbidden("Not allowed to assign stock");
+  }
+  const peerMode = isHolderRole(actor.role);
 
   const type = await prisma.stockItemType.findUnique({
     where: { key: input.typeKey },
@@ -416,25 +443,43 @@ export async function previewAssignment(
       });
       continue;
     }
-    if (unit.holderUserId) {
-      rows.push({
-        serial,
-        status: "held_by_other",
-        unitId: unit.id,
-        detail: unit.holder
-          ? `Held by ${unit.holder.name}`
-          : "Already assigned to a holder",
-      });
-      continue;
-    }
-    if (unit.status !== "in_warehouse") {
-      rows.push({
-        serial,
-        status: "not_in_warehouse",
-        unitId: unit.id,
-        detail: `Status: ${unit.status}`,
-      });
-      continue;
+    if (peerMode) {
+      if (unit.holderUserId !== actor.id || unit.status !== "with_holder") {
+        rows.push({
+          serial,
+          status:
+            unit.holderUserId && unit.holderUserId !== actor.id
+              ? "held_by_other"
+              : "not_in_warehouse",
+          unitId: unit.id,
+          detail:
+            unit.holderUserId && unit.holderUserId !== actor.id
+              ? `Held by ${unit.holder?.name ?? "another holder"}`
+              : `Not in your on-hand stock (${unit.status})`,
+        });
+        continue;
+      }
+    } else {
+      if (unit.holderUserId) {
+        rows.push({
+          serial,
+          status: "held_by_other",
+          unitId: unit.id,
+          detail: unit.holder
+            ? `Held by ${unit.holder.name}`
+            : "Already assigned to a holder",
+        });
+        continue;
+      }
+      if (unit.status !== "in_warehouse") {
+        rows.push({
+          serial,
+          status: "not_in_warehouse",
+          unitId: unit.id,
+          detail: `Status: ${unit.status}`,
+        });
+        continue;
+      }
     }
 
     rows.push({ serial, status: "ready", unitId: unit.id });
@@ -457,7 +502,11 @@ export async function createAssignment(
   actor: AuthUser,
   meta?: RequestMeta,
 ) {
-  requireAdmin(actor);
+  if (!canCreateAssignment(actor)) {
+    throw errors.forbidden("Not allowed to assign stock");
+  }
+  const peerMode = isHolderRole(actor.role);
+  const fromUserId = peerMode ? actor.id : null;
 
   const holder = await prisma.user.findUnique({
     where: { id: input.toUserId },
@@ -474,6 +523,13 @@ export async function createAssignment(
       "Assignee must be an active Territory Coordinator or COA",
     );
   }
+  if (holder.id === actor.id) {
+    throw errors.badRequest("You cannot assign stock to yourself");
+  }
+
+  const reasonCode =
+    input.reasonCode?.trim() ||
+    (peerMode ? "peer_assign" : "warehouse_assign");
 
   // Quantity-tracked type assignment (e.g. SIMs): no per-serial items.
   if (input.typeKey && input.quantity && !input.unitIds?.length) {
@@ -489,8 +545,9 @@ export async function createAssignment(
         quantity: input.quantity,
         holder,
         actor,
+        fromUserId,
         note: input.note,
-        reasonCode: input.reasonCode,
+        reasonCode,
         meta,
       });
     }
@@ -499,11 +556,17 @@ export async function createAssignment(
   let units = await prisma.stockUnit.findMany({
     where: input.unitIds?.length
       ? { id: { in: input.unitIds } }
-      : {
-          status: "in_warehouse",
-          holderUserId: null,
-          type: { key: input.typeKey! },
-        },
+      : peerMode
+        ? {
+            status: "with_holder",
+            holderUserId: actor.id,
+            type: { key: input.typeKey! },
+          }
+        : {
+            status: "in_warehouse",
+            holderUserId: null,
+            type: { key: input.typeKey! },
+          },
     include: { type: true },
     orderBy: [{ createdAt: "asc" }],
     take: input.unitIds?.length ? undefined : input.quantity,
@@ -515,19 +578,29 @@ export async function createAssignment(
     if (missing.length > 0) {
       throw errors.badRequest("One or more selected units were not found");
     }
-    const notReady = units.filter(
-      (u) => u.status !== "in_warehouse" || u.holderUserId !== null,
-    );
+    const notReady = peerMode
+      ? units.filter(
+          (u) => u.status !== "with_holder" || u.holderUserId !== actor.id,
+        )
+      : units.filter(
+          (u) => u.status !== "in_warehouse" || u.holderUserId !== null,
+        );
     if (notReady.length > 0) {
       throw errors.badRequest(
-        `These serials are not in warehouse: ${notReady
-          .map((u) => u.serial)
-          .join(", ")}`,
+        peerMode
+          ? `These serials are not in your on-hand stock: ${notReady
+              .map((u) => u.serial)
+              .join(", ")}`
+          : `These serials are not in warehouse: ${notReady
+              .map((u) => u.serial)
+              .join(", ")}`,
       );
     }
   } else if (units.length < (input.quantity ?? 0)) {
     throw errors.badRequest(
-      `Only ${units.length} warehouse unit(s) available for this type`,
+      peerMode
+        ? `Only ${units.length} on-hand unit(s) available for this type`
+        : `Only ${units.length} warehouse unit(s) available for this type`,
     );
   }
 
@@ -552,11 +625,11 @@ export async function createAssignment(
       data: {
         kind: "assignment",
         status: "pending",
-        fromUserId: null,
+        fromUserId,
         toUserId: holder.id,
         createdByUserId: actor.id,
         note: input.note?.trim() || null,
-        reasonCode: input.reasonCode?.trim() || "warehouse_assign",
+        reasonCode,
         items: {
           create: units.map((unit) => ({
             unitId: unit.id,
@@ -575,6 +648,7 @@ export async function createAssignment(
             payload: {
               itemCount: units.length,
               toUserId: holder.id,
+              fromUserId,
             },
           },
         },
@@ -583,11 +657,17 @@ export async function createAssignment(
 
     for (const unit of units) {
       const updated = await tx.stockUnit.updateMany({
-        where: {
-          id: unit.id,
-          status: "in_warehouse",
-          holderUserId: null,
-        },
+        where: peerMode
+          ? {
+              id: unit.id,
+              status: "with_holder",
+              holderUserId: actor.id,
+            }
+          : {
+              id: unit.id,
+              status: "in_warehouse",
+              holderUserId: null,
+            },
         data: {
           status: "in_transit",
           holderUserId: holder.id,
@@ -602,10 +682,10 @@ export async function createAssignment(
         data: {
           unitId: unit.id,
           type: "assign",
-          fromHolderId: null,
+          fromHolderId: fromUserId,
           toHolderId: holder.id,
           actorUserId: actor.id,
-          reasonCode: input.reasonCode?.trim() || "warehouse_assign",
+          reasonCode,
           note: input.note?.trim() || null,
           refType: "stock_transfer",
           refId: created.id,
@@ -663,7 +743,21 @@ export async function listTransfers(
   if (isAdmin(actor)) {
     if (query.toUserId) where.toUserId = query.toUserId;
     if (query.fromUserId) where.fromUserId = query.fromUserId;
-    if (query.mine) where.OR = [{ toUserId: actor.id }, { fromUserId: actor.id }];
+    if (query.mine && query.direction === "incoming") {
+      where.toUserId = actor.id;
+    } else if (query.mine && query.direction === "outgoing") {
+      where.fromUserId = actor.id;
+    } else if (query.mine) {
+      where.OR = [{ toUserId: actor.id }, { fromUserId: actor.id }];
+    } else if (query.direction === "incoming") {
+      where.toUserId = query.toUserId ?? undefined;
+    } else if (query.direction === "outgoing") {
+      where.fromUserId = { not: null };
+    }
+  } else if (query.direction === "incoming") {
+    where.toUserId = actor.id;
+  } else if (query.direction === "outgoing") {
+    where.fromUserId = actor.id;
   } else {
     where.OR = [{ toUserId: actor.id }, { fromUserId: actor.id }];
   }
@@ -766,14 +860,14 @@ export async function declineTransfer(
   );
 }
 
-/** Admin/Ops cancel of a pending warehouse assignment (before holder accepts). */
+/** Cancel a pending assignment: sender, or Admin/Ops. */
 export async function cancelAssignment(
   id: string,
   actor: AuthUser,
   meta?: RequestMeta,
   note?: string,
 ) {
-  requireAdmin(actor);
+  requireStockAccess(actor);
   const row = await loadTransferOrThrow(id);
   if (row.kind !== "assignment") {
     throw errors.badRequest("Only pending assignments can be cancelled here");
@@ -781,18 +875,37 @@ export async function cancelAssignment(
   if (row.status !== "pending") {
     throw errors.badRequest("Only pending assignments can be cancelled");
   }
+  const isSender = Boolean(row.fromUserId && row.fromUserId === actor.id);
+  if (!isAdmin(actor) && !isSender) {
+    throw errors.forbidden(
+      "Only the sender or Admin can cancel a pending assignment",
+    );
+  }
+  if (!row.fromUserId && !isAdmin(actor)) {
+    throw errors.forbidden("Only Admin can cancel warehouse assignments");
+  }
 
   const cancelNote = note?.trim() || null;
+  const restore = rejectedSerialRestore(row.fromUserId);
 
   await prisma.$transaction(async (tx) => {
     if (row.quantity && row.typeId && row.items.length === 0) {
-      await releaseWarehouseReservation(tx, row.typeId, row.quantity);
+      if (row.fromUserId) {
+        await releaseHolderReservation(
+          tx,
+          row.typeId,
+          row.fromUserId,
+          row.quantity,
+        );
+      } else {
+        await releaseWarehouseReservation(tx, row.typeId, row.quantity);
+      }
       await tx.stockBalanceMovement.create({
         data: {
           typeId: row.typeId,
           quantity: row.quantity,
           kind: "decline",
-          fromHolderId: null,
+          fromHolderId: row.fromUserId,
           toHolderId: row.toUserId,
           actorUserId: actor.id,
           reasonCode: "assignment_cancelled",
@@ -809,10 +922,7 @@ export async function cancelAssignment(
             status: "in_transit",
             holderUserId: row.toUserId,
           },
-          data: {
-            status: "in_warehouse",
-            holderUserId: null,
-          },
+          data: restore,
         });
         if (updated.count !== 1) {
           throw errors.conflict(
@@ -823,7 +933,11 @@ export async function cancelAssignment(
           where: { id: item.id },
           data: {
             decision: "declined",
-            decisionNote: cancelNote ?? "Assignment cancelled by office",
+            decisionNote:
+              cancelNote ??
+              (isSender
+                ? "Assignment cancelled by sender"
+                : "Assignment cancelled by office"),
           },
         });
         await tx.stockMovement.create({
@@ -831,7 +945,7 @@ export async function cancelAssignment(
             unitId: item.unitId,
             type: "decline",
             fromHolderId: row.toUserId,
-            toHolderId: null,
+            toHolderId: restore.holderUserId,
             actorUserId: actor.id,
             reasonCode: "assignment_cancelled",
             note: cancelNote,
@@ -906,27 +1020,44 @@ export async function respondQuantityAssignment(
 
   await prisma.$transaction(async (tx) => {
     if (input.accept) {
-      await releaseWarehouseReservation(tx, typeId, quantity);
-      await debitBalance(tx, {
-        typeId,
-        holderUserId: null,
-        quantity,
-        kind: "accept",
-        actorUserId: actor.id,
-        fromHolderId: null,
-        toHolderId: row.toUserId,
-        reasonCode: "assignment_accepted",
-        note: input.note?.trim() || null,
-        refType: "stock_transfer",
-        refId: row.id,
-      });
+      if (row.fromUserId) {
+        await releaseHolderReservation(tx, typeId, row.fromUserId, quantity);
+        await debitBalance(tx, {
+          typeId,
+          holderUserId: row.fromUserId,
+          quantity,
+          kind: "accept",
+          actorUserId: actor.id,
+          fromHolderId: row.fromUserId,
+          toHolderId: row.toUserId,
+          reasonCode: "assignment_accepted",
+          note: input.note?.trim() || null,
+          refType: "stock_transfer",
+          refId: row.id,
+        });
+      } else {
+        await releaseWarehouseReservation(tx, typeId, quantity);
+        await debitBalance(tx, {
+          typeId,
+          holderUserId: null,
+          quantity,
+          kind: "accept",
+          actorUserId: actor.id,
+          fromHolderId: null,
+          toHolderId: row.toUserId,
+          reasonCode: "assignment_accepted",
+          note: input.note?.trim() || null,
+          refType: "stock_transfer",
+          refId: row.id,
+        });
+      }
       await creditBalance(tx, {
         typeId,
         holderUserId: row.toUserId,
         quantity,
         kind: "accept",
         actorUserId: actor.id,
-        fromHolderId: null,
+        fromHolderId: row.fromUserId ?? null,
         toHolderId: row.toUserId,
         reasonCode: "assignment_accepted",
         note: input.note?.trim() || null,
@@ -952,7 +1083,11 @@ export async function respondQuantityAssignment(
         },
       });
     } else {
-      await releaseWarehouseReservation(tx, typeId, quantity);
+      if (row.fromUserId) {
+        await releaseHolderReservation(tx, typeId, row.fromUserId, quantity);
+      } else {
+        await releaseWarehouseReservation(tx, typeId, quantity);
+      }
       await tx.stockTransfer.update({
         where: { id: row.id },
         data: {
@@ -976,7 +1111,7 @@ export async function respondQuantityAssignment(
           typeId,
           quantity,
           kind: "decline",
-          fromHolderId: null,
+          fromHolderId: row.fromUserId ?? null,
           toHolderId: row.toUserId,
           actorUserId: actor.id,
           reasonCode: "assignment_declined",
@@ -1085,16 +1220,14 @@ export async function respondToTransfer(
         });
       } else {
         rejected += 1;
+        const restore = rejectedSerialRestore(row.fromUserId);
         const updated = await tx.stockUnit.updateMany({
           where: {
             id: item.unitId,
             status: "in_transit",
             holderUserId: row.toUserId,
           },
-          data: {
-            status: "in_warehouse",
-            holderUserId: null,
-          },
+          data: restore,
         });
         if (updated.count !== 1) {
           throw errors.conflict(
@@ -1106,7 +1239,7 @@ export async function respondToTransfer(
             unitId: item.unitId,
             type: "decline",
             fromHolderId: row.toUserId,
-            toHolderId: null,
+            toHolderId: restore.holderUserId,
             actorUserId: actor.id,
             reasonCode:
               itemDecision === "missing"

@@ -54,10 +54,7 @@ export async function getAvailableQuantity(
     select: { quantity: true, reservedQuantity: true },
   });
   if (!row) return 0;
-  if (holderUserId == null) {
-    return Math.max(0, row.quantity - row.reservedQuantity);
-  }
-  return Math.max(0, row.quantity);
+  return Math.max(0, row.quantity - row.reservedQuantity);
 }
 
 export async function creditBalance(
@@ -130,9 +127,7 @@ export async function debitBalance(
   const balance = await getOrCreateBalance(db, input.typeId, input.holderUserId);
   const available = input.allowReserved
     ? balance.quantity
-    : input.holderUserId == null
-      ? balance.quantity - balance.reservedQuantity
-      : balance.quantity;
+    : balance.quantity - balance.reservedQuantity;
   if (available < input.quantity) {
     throw errors.badRequest(
       `Insufficient stock: need ${input.quantity}, available ${Math.max(0, available)}`,
@@ -185,6 +180,41 @@ export async function releaseWarehouseReservation(
   quantity: number,
 ) {
   const balance = await getOrCreateBalance(db, typeId, null);
+  const release = Math.min(quantity, balance.reservedQuantity);
+  if (release <= 0) return;
+  await db.stockBalance.update({
+    where: { id: balance.id },
+    data: { reservedQuantity: { decrement: release } },
+  });
+}
+
+/** Reserve holder qty for a pending peer assignment (TC/COA → TC/COA). */
+export async function reserveHolder(
+  db: Db,
+  typeId: string,
+  holderUserId: string,
+  quantity: number,
+) {
+  const balance = await getOrCreateBalance(db, typeId, holderUserId);
+  const available = balance.quantity - balance.reservedQuantity;
+  if (available < quantity) {
+    throw errors.badRequest(
+      `Only ${Math.max(0, available)} unit(s) available on your stock for this type`,
+    );
+  }
+  await db.stockBalance.update({
+    where: { id: balance.id },
+    data: { reservedQuantity: { increment: quantity } },
+  });
+}
+
+export async function releaseHolderReservation(
+  db: Db,
+  typeId: string,
+  holderUserId: string,
+  quantity: number,
+) {
+  const balance = await getOrCreateBalance(db, typeId, holderUserId);
   const release = Math.min(quantity, balance.reservedQuantity);
   if (release <= 0) return;
   await db.stockBalance.update({

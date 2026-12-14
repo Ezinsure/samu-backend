@@ -103,9 +103,17 @@ export function formatAttributeLabel(
     typeof attrs.brand === "string" ? attrs.brand.trim() : "";
   const model =
     typeof attrs.model === "string" ? attrs.model.trim() : "";
-  if (brand && model) return `${brand} · ${model}`;
-  if (brand) return brand;
-  if (model) return model;
+  const storage =
+    typeof attrs.storageGb === "string" ? attrs.storageGb.trim() : "";
+  const ram = typeof attrs.ramGb === "string" ? attrs.ramGb.trim() : "";
+  const specs = [storage, ram].filter(Boolean).join("/");
+  const base =
+    brand && model
+      ? `${brand} · ${model}`
+      : brand || model || "";
+  if (base && specs) return `${base} · ${specs}`;
+  if (base) return base;
+  if (specs) return specs;
   return null;
 }
 
