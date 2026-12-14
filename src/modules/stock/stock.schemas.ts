@@ -36,6 +36,20 @@ export const updateStockTypeSchema = z
     message: "Provide at least one field to update",
   });
 
+/** Append a select option onto a type's attributesSchema field (e.g. phone models). */
+export const addAttributeOptionSchema = z.object({
+  fieldKey: z.string().trim().min(1).max(80),
+  value: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine((v) => v.toLowerCase() !== "other", {
+      message: 'Use a concrete value, not "Other"',
+    }),
+  label: z.string().trim().min(1).max(120).optional(),
+});
+
 export const agingQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(3650).default(30),
   status: z
@@ -373,6 +387,7 @@ export const declineTransferSchema = z.object({
 
 export type CreateStockTypeInput = z.infer<typeof createStockTypeSchema>;
 export type UpdateStockTypeInput = z.infer<typeof updateStockTypeSchema>;
+export type AddAttributeOptionInput = z.infer<typeof addAttributeOptionSchema>;
 export type IntakeUnitsInput = z.infer<typeof intakeUnitsSchema>;
 export type PreviewIntakeInput = z.infer<typeof previewIntakeSchema>;
 export type ListUnitsQuery = z.infer<typeof listUnitsQuerySchema>;
