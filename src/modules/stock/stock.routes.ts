@@ -12,6 +12,7 @@ import {
   createAssignmentSchema,
   createQuantityReturnSchema,
   createReturnSchema,
+  addAttributeOptionSchema,
   createStockTypeSchema,
   customerReturnSchema,
   declineTransferSchema,
@@ -226,7 +227,7 @@ stockRouter.post(
   },
 );
 
-stockRouter.get("/holders", adminOnly, async (req, res, next) => {
+stockRouter.get("/holders", async (req, res, next) => {
   try {
     if (!req.user) throw errors.unauthorized();
     const data = await transfers.listAssignableHolders(req.user);
@@ -248,7 +249,7 @@ stockRouter.get("/holders/:userId/units", adminOnly, async (req, res, next) => {
   }
 });
 
-stockRouter.get("/types", adminOnly, async (req, res, next) => {
+stockRouter.get("/types", async (req, res, next) => {
   try {
     if (!req.user) throw errors.unauthorized();
     const includeDisabled = req.query.includeDisabled === "true";
@@ -292,6 +293,28 @@ stockRouter.patch(
         meta(req),
       );
       res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+stockRouter.post(
+  "/types/:key/attribute-options",
+  adminOnly,
+  requireWrite,
+  writeLimiter,
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = addAttributeOptionSchema.parse(req.body);
+      const data = await service.addAttributeOption(
+        String(req.params.key),
+        body,
+        req.user,
+        meta(req),
+      );
+      res.status(data.created ? 201 : 200).json({ data });
     } catch (error) {
       next(error);
     }
@@ -509,7 +532,6 @@ stockRouter.post(
 
 stockRouter.post(
   "/transfers/assignments/preview",
-  adminOnly,
   requireWrite,
   writeLimiter,
   async (req, res, next) => {
@@ -526,7 +548,6 @@ stockRouter.post(
 
 stockRouter.post(
   "/transfers/assignments",
-  adminOnly,
   requireWrite,
   writeLimiter,
   async (req, res, next) => {
@@ -731,7 +752,6 @@ stockRouter.post(
 
 stockRouter.post(
   "/transfers/:id/cancel-assignment",
-  adminOnly,
   requireWrite,
   writeLimiter,
   async (req, res, next) => {
