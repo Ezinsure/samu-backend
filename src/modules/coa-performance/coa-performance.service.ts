@@ -7,7 +7,10 @@ import {
   uploadObject,
 } from "../../lib/storage.js";
 import type { AuthUser } from "../../types/express.js";
-import { listMetrics } from "../coa-metrics/coa-metrics.service.js";
+import {
+  ensureCoaMetricCatalog,
+  listMetrics,
+} from "../coa-metrics/coa-metrics.service.js";
 import {
   getVariant,
   normalizeClientForVariant,
@@ -656,6 +659,10 @@ export async function createEntry(
   actor: AuthUser,
 ) {
   if (!canActAsCoa(actor.role)) throw errors.forbidden();
+
+  // Align evidenceType with catalog before validating (phones were stuck on
+  // file_upload until ensureCoaMetricCatalog ran).
+  await ensureCoaMetricCatalog();
 
   const metric = await prisma.coaMetric.findUnique({
     where: { key: input.metricKey },

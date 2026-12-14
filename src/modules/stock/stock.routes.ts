@@ -12,6 +12,7 @@ import {
   createAssignmentSchema,
   createQuantityReturnSchema,
   createReturnSchema,
+  addAttributeOptionSchema,
   createStockTypeSchema,
   customerReturnSchema,
   declineTransferSchema,
@@ -292,6 +293,28 @@ stockRouter.patch(
         meta(req),
       );
       res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+stockRouter.post(
+  "/types/:key/attribute-options",
+  adminOnly,
+  requireWrite,
+  writeLimiter,
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = addAttributeOptionSchema.parse(req.body);
+      const data = await service.addAttributeOption(
+        String(req.params.key),
+        body,
+        req.user,
+        meta(req),
+      );
+      res.status(data.created ? 201 : 200).json({ data });
     } catch (error) {
       next(error);
     }

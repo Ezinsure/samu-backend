@@ -103,9 +103,9 @@ export async function listMetrics(
 ): Promise<PublicCoaMetric[]> {
   if (!canReadCatalog(viewer.role)) throw errors.forbidden();
 
-  // Keep variant field schemas in sync with the code catalog (e.g. SIM
-  // document uploads). Same pattern as stock type seeding on list.
-  await ensureCoaMetricVariants();
+  // Keep metric evidence modes + variant field schemas aligned with the
+  // code catalog (e.g. smartphones → client_rows with stock consume).
+  await ensureCoaMetricCatalog();
 
   const includeDisabled =
     opts.includeDisabled ?? viewer.role === "ADMIN";
