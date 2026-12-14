@@ -21,10 +21,11 @@ const SMARTPHONE_BRANDS = [
   { value: "Other", label: "Other" },
 ] as const;
 
-/** Curated Samsung defaults for intake; Other allows free-text. */
+/** Curated Samsung defaults for intake; Other + admin API extend the list. */
 const SMARTPHONE_MODELS = [
   { value: "Galaxy A05", label: "Galaxy A05" },
   { value: "Galaxy A06", label: "Galaxy A06" },
+  { value: "Galaxy A07", label: "Galaxy A07" },
   { value: "Galaxy A15", label: "Galaxy A15" },
   { value: "Galaxy A16", label: "Galaxy A16" },
   { value: "Galaxy A17", label: "Galaxy A17" },
@@ -32,6 +33,23 @@ const SMARTPHONE_MODELS = [
   { value: "Galaxy A35", label: "Galaxy A35" },
   { value: "Galaxy A54", label: "Galaxy A54" },
   { value: "Galaxy S23 FE", label: "Galaxy S23 FE" },
+  { value: "Other", label: "Other" },
+] as const;
+
+const SMARTPHONE_STORAGE = [
+  { value: "32GB", label: "32GB" },
+  { value: "64GB", label: "64GB" },
+  { value: "128GB", label: "128GB" },
+  { value: "256GB", label: "256GB" },
+  { value: "Other", label: "Other" },
+] as const;
+
+const SMARTPHONE_RAM = [
+  { value: "2GB", label: "2GB" },
+  { value: "3GB", label: "3GB" },
+  { value: "4GB", label: "4GB" },
+  { value: "6GB", label: "6GB" },
+  { value: "8GB", label: "8GB" },
   { value: "Other", label: "Other" },
 ] as const;
 
@@ -52,6 +70,22 @@ const SMARTPHONE_ATTRIBUTES: StockAttributesSchema = {
       required: true,
       options: [...SMARTPHONE_MODELS],
       placeholder: "Select model",
+    },
+    {
+      key: "storageGb",
+      label: "Storage",
+      type: "select",
+      required: false,
+      options: [...SMARTPHONE_STORAGE],
+      placeholder: "Storage (optional)",
+    },
+    {
+      key: "ramGb",
+      label: "RAM",
+      type: "select",
+      required: false,
+      options: [...SMARTPHONE_RAM],
+      placeholder: "RAM (optional)",
     },
   ],
 };
