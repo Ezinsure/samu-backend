@@ -17,6 +17,7 @@ import {
   STOCK_ITEM_TYPE_CATALOG,
 } from "./stock-types.catalog.js";
 import type {
+  AddAttributeOptionInput,
   CreateStockTypeInput,
   IntakeUnitsInput,
   ListUnitsQuery,
@@ -376,6 +377,129 @@ export async function updateType(
   });
 
   return toPublicType(row);
+}
+
+/**
+ * Persist a new select option on a stock type attribute field (e.g. model).
+ * Idempotent: existing values are left unchanged. "Other" stays last.
+ */
+export async function addAttributeOption(
+  typeKey: string,
+  input: AddAttributeOptionInput,
+  actor: AuthUser,
+  meta?: RequestMeta,
+) {
+  requireAdmin(actor);
+
+  const type = await prisma.stockItemType.findUnique({ where: { key: typeKey } });
+  if (!type) throw errors.notFound("Device type not found");
+
+  const fields = parseAttributesSchema(type.attributesSchema);
+  const field = fields.find((f) => f.key === input.fieldKey);
+  if (!field) {
+    throw errors.badRequest(
+      `Attribute field "${input.fieldKey}" is not defined on ${type.label}`,
+    );
+  }
+  if (field.type !== "select") {
+    throw errors.badRequest(
+      `Attribute field "${field.label}" is not a selectable list`,
+    );
+  }
+
+  const value = input.value.trim();
+  const label = (input.label ?? value).trim();
+  const options = [...(field.options ?? [])];
+  const existingIdx = options.findIndex(
+    (o) => o.value.toLowerCase() === value.toLowerCase(),
+  );
+  if (existingIdx >= 0) {
+    const row = await prisma.stockItemType.findUniqueOrThrow({
+      where: { id: type.id },
+      include: { _count: { select: { units: true } } },
+    });
+    return {
+      type: toPublicType(row),
+      option: options[existingIdx]!,
+      created: false,
+    };
+  }
+
+  const otherIdx = options.findIndex(
+    (o) => o.value.toLowerCase() === "other",
+  );
+  const nextOption = { value, label };
+  if (otherIdx >= 0) {
+    options.splice(otherIdx, 0, nextOption);
+  } else {
+    options.push(nextOption);
+  }
+
+  const nextFields = fields.map((f) =>
+    f.key === field.key ? { ...f, type: "select" as const, options } : f,
+  );
+  const attributesSchema = {
+    fields: nextFields,
+  } as unknown as Prisma.InputJsonValue;
+
+  const row = await prisma.stockItemType.update({
+    where: { id: type.id },
+    data: { attributesSchema },
+    include: { _count: { select: { units: true } } },
+  });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "stock.attribute_option_add",
+    objectType: "stock_item_type",
+    objectId: row.id,
+    summary: `${actor.name} added ${field.key} option "${value}" on ${row.key}.`,
+    ip: meta?.ip,
+    userAgent: meta?.userAgent,
+  });
+
+  return {
+    type: toPublicType(row),
+    option: nextOption,
+    created: true,
+  };
+}
+
+/** Promote custom select values from intake onto the type catalog. */
+async function promoteCustomAttributeOptions(
+  prepared: Array<{
+    type: { id: string; key: string; attributesSchema: Prisma.JsonValue | null };
+    attributes: Record<string, string> | null;
+  }>,
+  actor: AuthUser,
+  meta?: RequestMeta,
+) {
+  const seen = new Set<string>();
+  for (const { type, attributes } of prepared) {
+    if (!attributes) continue;
+    const fields = parseAttributesSchema(type.attributesSchema);
+    for (const field of fields) {
+      if (field.type !== "select" || !field.options?.length) continue;
+      const value = attributes[field.key]?.trim();
+      if (!value) continue;
+      const allowed = new Set(field.options.map((o) => o.value));
+      if (!allowed.has("Other")) continue;
+      if (allowed.has(value) || value.toLowerCase() === "other") continue;
+      const dedupeKey = `${type.key}:${field.key}:${value.toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      try {
+        await addAttributeOption(
+          type.key,
+          { fieldKey: field.key, value },
+          actor,
+          meta,
+        );
+      } catch {
+        // Non-fatal: intake already succeeded; catalog extend is best-effort.
+      }
+    }
+  }
 }
 
 export async function getOverview(actor: AuthUser) {
@@ -881,6 +1005,11 @@ export async function intakeUnits(
     userAgent: meta?.userAgent,
   });
 
+  // Persist custom brand/model (etc.) values so they appear in selects next time.
+  if (createdCount > 0) {
+    await promoteCustomAttributeOptions(prepared, actor, meta);
+  }
+
   return {
     created: createdCount,
     skipped: Math.max(0, preview.total - createdCount),
@@ -1256,6 +1385,24 @@ export async function updateStockUnit(
     ip: meta?.ip,
     userAgent: meta?.userAgent,
   });
+
+  if (changes.attributes) {
+    const nextAttrs = changes.attributes.to as Record<string, string> | null;
+    await promoteCustomAttributeOptions(
+      [
+        {
+          type: {
+            id: unit.type.id,
+            key: unit.type.key,
+            attributesSchema: unit.type.attributesSchema,
+          },
+          attributes: nextAttrs,
+        },
+      ],
+      actor,
+      meta,
+    );
+  }
 
   return getUnit(unit.id, actor);
 }

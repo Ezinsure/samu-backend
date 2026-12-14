@@ -916,7 +916,53 @@ function attrString(
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-/** Date-range sold units from StockMovement.type = sale (Admin/Ops). */
+type SalesReportRow = {
+  id: string;
+  soldAt: string;
+  type: { id: string; key: string; label: string };
+  serial: string;
+  unitId: string | null;
+  attributes: Record<string, unknown> | null;
+  brand?: string;
+  model?: string;
+  attributeLabel?: string | null;
+  seller: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    workingDistrict?: string;
+  } | null;
+  client: {
+    id: string;
+    fullName: string;
+    phone?: string;
+    simNumber?: string;
+    variantKey?: string;
+    entryId: string;
+  } | null;
+  refType?: string;
+  refId?: string;
+  note?: string;
+  /** stock = consumed unit; commercial_sale / legacy_evidence = pre-stock-link records */
+  source: "stock" | "commercial_sale" | "legacy_evidence";
+};
+
+function matchesSearch(
+  search: string | undefined,
+  parts: Array<string | null | undefined>,
+) {
+  if (!search?.trim()) return true;
+  const q = search.trim().toLowerCase();
+  return parts.some((p) => p?.toLowerCase().includes(q));
+}
+
+/**
+ * Date-range sold report (Admin/Ops).
+ * Primary: StockMovement.type = sale (serial consumed from holder stock).
+ * Also includes historical smartphone commercial sales and legacy COA file
+ * evidence that never linked a stock serial (so already-sold phones still appear).
+ */
 export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
   requireAdmin(actor);
 
@@ -925,6 +971,10 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
   if (from > to) {
     throw errors.badRequest("`from` must be on or before `to`");
   }
+
+  const includeLegacySmartphones =
+    !query.typeKey || query.typeKey === "smartphone";
+  const search = query.search?.trim();
 
   const where: Prisma.StockMovementWhereInput = {
     type: "sale",
@@ -937,8 +987,22 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
 
   const unitWhere: Prisma.StockUnitWhereInput = {};
   if (query.typeKey) unitWhere.type = { key: query.typeKey };
-  if (query.search?.trim()) {
-    unitWhere.serial = { contains: query.search.trim(), mode: "insensitive" };
+  if (search) {
+    unitWhere.OR = [
+      { serial: { contains: search, mode: "insensitive" } },
+      {
+        attributes: {
+          path: ["model"],
+          string_contains: search,
+        },
+      },
+      {
+        attributes: {
+          path: ["brand"],
+          string_contains: search,
+        },
+      },
+    ];
   }
   if (query.brand?.trim()) {
     unitWhere.AND = [
@@ -966,24 +1030,18 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
     where.unit = unitWhere;
   }
 
-  const skip = (query.page - 1) * query.pageSize;
-
-  const [total, movements] = await Promise.all([
-    prisma.stockMovement.count({ where }),
-    prisma.stockMovement.findMany({
-      where,
-      include: {
-        unit: {
-          include: {
-            type: { select: { id: true, key: true, label: true } },
-          },
+  const movements = await prisma.stockMovement.findMany({
+    where,
+    include: {
+      unit: {
+        include: {
+          type: { select: { id: true, key: true, label: true } },
         },
       },
-      orderBy: { createdAt: "desc" },
-      skip,
-      take: query.pageSize,
-    }),
-  ]);
+    },
+    orderBy: { createdAt: "desc" },
+    take: 10_000,
+  });
 
   const holderIds = [
     ...new Set(
@@ -999,8 +1057,15 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
         .map((m) => m.refId as string),
     ),
   ];
+  const linkedSaleIds = [
+    ...new Set(
+      movements
+        .filter((m) => m.refType === "sale" && m.refId)
+        .map((m) => m.refId as string),
+    ),
+  ];
 
-  const [holders, clients] = await Promise.all([
+  const [holders, clients, linkedSales] = await Promise.all([
     holderIds.length
       ? prisma.user.findMany({
           where: { id: { in: holderIds } },
@@ -1026,12 +1091,25 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
           },
         })
       : Promise.resolve([]),
+    linkedSaleIds.length
+      ? prisma.sale.findMany({
+          where: { id: { in: linkedSaleIds } },
+          select: {
+            id: true,
+            customerName: true,
+            customerPhone: true,
+            productName: true,
+            productCategory: true,
+          },
+        })
+      : Promise.resolve([]),
   ]);
 
   const holderById = new Map(holders.map((h) => [h.id, h]));
   const clientById = new Map(clients.map((c) => [c.id, c]));
+  const saleById = new Map(linkedSales.map((s) => [s.id, s]));
 
-  const rows = movements.map((m) => {
+  const rows: SalesReportRow[] = movements.map((m) => {
     const attrs =
       m.unit.attributes &&
       typeof m.unit.attributes === "object" &&
@@ -1039,10 +1117,32 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
         ? (m.unit.attributes as Record<string, unknown>)
         : undefined;
     const seller = m.fromHolderId ? holderById.get(m.fromHolderId) : undefined;
-    const client =
+    const evidenceClient =
       m.refType === "coa_evidence_client" && m.refId
         ? clientById.get(m.refId)
         : undefined;
+    const sale =
+      m.refType === "sale" && m.refId ? saleById.get(m.refId) : undefined;
+
+    const client = evidenceClient
+      ? {
+          id: evidenceClient.id,
+          fullName: evidenceClient.fullName,
+          phone: evidenceClient.phone ?? undefined,
+          simNumber: evidenceClient.simNumber ?? undefined,
+          variantKey: evidenceClient.variantKey ?? undefined,
+          entryId: evidenceClient.entryId,
+        }
+      : sale
+        ? {
+            id: sale.id,
+            fullName: sale.customerName,
+            phone: sale.customerPhone ?? undefined,
+            simNumber: undefined,
+            variantKey: undefined,
+            entryId: sale.id,
+          }
+        : null;
 
     return {
       id: m.id,
@@ -1065,34 +1165,176 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
             workingDistrict: seller.workingDistrict ?? undefined,
           }
         : null,
-      client: client
-        ? {
-            id: client.id,
-            fullName: client.fullName,
-            phone: client.phone ?? undefined,
-            simNumber: client.simNumber ?? undefined,
-            variantKey: client.variantKey ?? undefined,
-            entryId: client.entryId,
-          }
-        : null,
+      client,
       refType: m.refType ?? undefined,
       refId: m.refId ?? undefined,
       note: m.note ?? undefined,
+      source: "stock" as const,
     };
   });
 
-  // Summary for the same filters (all matching sales, not just current page).
-  const summaryMovements = await prisma.stockMovement.findMany({
-    where,
-    select: {
-      unit: {
-        select: {
-          type: { select: { key: true, label: true } },
-          attributes: true,
+  // Historical smartphones logged without stock consume (commercial Sale / file upload).
+  if (includeLegacySmartphones) {
+    const phoneType =
+      (await prisma.stockItemType.findUnique({
+        where: { key: "smartphone" },
+        select: { id: true, key: true, label: true },
+      })) ?? { id: "smartphone", key: "smartphone", label: "Smartphone" };
+
+    const saleWhere: Prisma.SaleWhereInput = {
+      productCategory: "smartphone",
+      soldAt: { gte: from, lte: to },
+      ...(query.holderUserId ? { tcUserId: query.holderUserId } : {}),
+      ...(linkedSaleIds.length ? { id: { notIn: linkedSaleIds } } : {}),
+    };
+    if (search) {
+      saleWhere.OR = [
+        { productName: { contains: search, mode: "insensitive" } },
+        { customerName: { contains: search, mode: "insensitive" } },
+        { customerPhone: { contains: search, mode: "insensitive" } },
+      ];
+    }
+    if (query.brand?.trim() || query.model?.trim()) {
+      // Commercial rows only have productName — apply as contains filters.
+      const bits = [query.brand?.trim(), query.model?.trim()].filter(Boolean);
+      saleWhere.AND = bits.map((bit) => ({
+        productName: { contains: bit!, mode: "insensitive" as const },
+      }));
+    }
+
+    const orphanSales = await prisma.sale.findMany({
+      where: saleWhere,
+      include: {
+        tcUser: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            role: true,
+            workingDistrict: true,
+          },
         },
       },
-    },
-  });
+      orderBy: { soldAt: "desc" },
+      take: 2_000,
+    });
+
+    for (const sale of orphanSales) {
+      const model = sale.productName.trim() || "Smartphone";
+      rows.push({
+        id: `commercial-sale:${sale.id}`,
+        soldAt: sale.soldAt.toISOString(),
+        type: phoneType,
+        serial: "—",
+        unitId: null,
+        attributes: { model },
+        brand: undefined,
+        model,
+        attributeLabel: model,
+        seller: {
+          id: sale.tcUser.id,
+          name: sale.tcUser.name,
+          email: sale.tcUser.email,
+          role: sale.tcUser.role,
+          workingDistrict: sale.tcUser.workingDistrict ?? undefined,
+        },
+        client: {
+          id: sale.id,
+          fullName: sale.customerName,
+          phone: sale.customerPhone ?? undefined,
+          entryId: sale.id,
+        },
+        refType: "sale",
+        refId: sale.id,
+        note: "Commercial sale recorded before stock serial linking",
+        source: "commercial_sale",
+      });
+    }
+
+    const metric = await prisma.coaMetric.findUnique({
+      where: { key: "smartphone_installments" },
+      select: { id: true },
+    });
+    if (metric) {
+      const legacyEntries = await prisma.coaPerformanceEntry.findMany({
+        where: {
+          metricId: metric.id,
+          createdAt: { gte: from, lte: to },
+          ...(query.holderUserId ? { coaUserId: query.holderUserId } : {}),
+          files: { some: {} },
+          clientRows: { none: {} },
+        },
+        include: {
+          coa: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              role: true,
+              workingDistrict: true,
+            },
+          },
+          files: {
+            select: { id: true, originalName: true, createdAt: true },
+            orderBy: { createdAt: "asc" },
+            take: 1,
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 2_000,
+      });
+
+      for (const entry of legacyEntries) {
+        const soldAt = entry.files[0]?.createdAt ?? entry.createdAt;
+        if (soldAt < from || soldAt > to) continue;
+        if (
+          !matchesSearch(search, [
+            entry.coa.name,
+            entry.files[0]?.originalName,
+            "smartphone",
+          ])
+        ) {
+          continue;
+        }
+        if (query.brand?.trim() || query.model?.trim()) {
+          // No structured brand/model on legacy file rows.
+          continue;
+        }
+
+        rows.push({
+          id: `legacy-evidence:${entry.id}`,
+          soldAt: soldAt.toISOString(),
+          type: phoneType,
+          serial: "—",
+          unitId: null,
+          attributes: null,
+          attributeLabel: "Legacy file evidence",
+          seller: {
+            id: entry.coa.id,
+            name: entry.coa.name,
+            email: entry.coa.email,
+            role: entry.coa.role,
+            workingDistrict: entry.coa.workingDistrict ?? undefined,
+          },
+          client: null,
+          refType: "coa_performance_entry",
+          refId: entry.id,
+          note: entry.files[0]?.originalName
+            ? `Legacy upload: ${entry.files[0].originalName} (serial was not linked to stock)`
+            : "Legacy smartphone evidence without stock serial",
+          source: "legacy_evidence",
+        });
+      }
+    }
+  }
+
+  rows.sort(
+    (a, b) => new Date(b.soldAt).getTime() - new Date(a.soldAt).getTime(),
+  );
+
+  const total = rows.length;
+  const skip = (query.page - 1) * query.pageSize;
+  const pageRows = rows.slice(skip, skip + query.pageSize);
 
   const byTypeKey = new Map<
     string,
@@ -1100,22 +1342,22 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
   >();
   const bySmartphoneModel = new Map<string, number>();
 
-  for (const row of summaryMovements) {
-    const key = row.unit.type.key;
+  for (const row of rows) {
+    const key = row.type.key;
     const existing = byTypeKey.get(key);
     if (existing) existing.count += 1;
     else {
       byTypeKey.set(key, {
         typeKey: key,
-        typeLabel: row.unit.type.label,
+        typeLabel: row.type.label,
         count: 1,
       });
     }
     if (key === "smartphone") {
       const model =
-        attrString(row.unit.attributes, "model") ??
-        attrString(row.unit.attributes, "brand") ??
-        "Unknown";
+        row.model ??
+        row.brand ??
+        (row.source === "legacy_evidence" ? "Legacy (no serial)" : "Unknown");
       bySmartphoneModel.set(model, (bySmartphoneModel.get(model) ?? 0) + 1);
     }
   }
@@ -1136,7 +1378,7 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
         .map(([model, count]) => ({ model, count }))
         .sort((a, b) => b.count - a.count || a.model.localeCompare(b.model)),
     },
-    data: rows,
+    data: pageRows,
   };
 }
 
@@ -1152,6 +1394,7 @@ export async function exportSalesReportCsv(
 
   const header = [
     "soldAt",
+    "source",
     "typeKey",
     "typeLabel",
     "serial",
@@ -1165,12 +1408,14 @@ export async function exportSalesReportCsv(
     "clientSim",
     "refType",
     "refId",
+    "note",
   ];
 
   const lines = [header.join(",")];
   for (const row of report.data) {
     const cells = [
       row.soldAt,
+      row.source,
       row.type.key,
       row.type.label,
       row.serial,
@@ -1184,6 +1429,7 @@ export async function exportSalesReportCsv(
       row.client?.simNumber ?? "",
       row.refType ?? "",
       row.refId ?? "",
+      row.note ?? "",
     ].map((cell) => {
       const s = String(cell);
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
