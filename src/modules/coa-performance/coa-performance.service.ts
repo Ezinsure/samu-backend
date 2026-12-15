@@ -142,7 +142,14 @@ async function progressForCoa(
 
   const totalsByMetric = new Map<
     string,
-    { clients: number; complete: number; incomplete: number; files: number }
+    {
+      clients: number;
+      complete: number;
+      incomplete: number;
+      files: number;
+      /** File uploads on entries with no client rows (pre–client_rows migration). */
+      legacyFiles: number;
+    }
   >();
   for (const entry of entries) {
     const prev = totalsByMetric.get(entry.metricId) ?? {
@@ -150,6 +157,7 @@ async function progressForCoa(
       complete: 0,
       incomplete: 0,
       files: 0,
+      legacyFiles: 0,
     };
     let complete = 0;
     let incomplete = 0;
@@ -157,11 +165,14 @@ async function progressForCoa(
       if (row.completionStatus === "incomplete") incomplete += 1;
       else complete += 1;
     }
+    const legacyFiles =
+      entry._count.clientRows === 0 ? entry._count.files : 0;
     totalsByMetric.set(entry.metricId, {
       clients: prev.clients + entry._count.clientRows,
       complete: prev.complete + complete,
       incomplete: prev.incomplete + incomplete,
       files: prev.files + entry._count.files,
+      legacyFiles: prev.legacyFiles + legacyFiles,
     });
   }
 
@@ -196,6 +207,7 @@ async function progressForCoa(
       complete: 0,
       incomplete: 0,
       files: 0,
+      legacyFiles: 0,
     };
     let actual = 0;
     let verified: number | null = null;
@@ -210,7 +222,9 @@ async function progressForCoa(
       actual = totals.complete;
       incomplete = totals.incomplete;
     } else if (metric.evidenceType === "client_rows") {
-      actual = totals.clients;
+      // Structured client rows + legacy file-only evidence from before the
+      // metric moved off file_upload (e.g. smartphone instalments).
+      actual = totals.clients + totals.legacyFiles;
     } else if (metric.evidenceType === "file_upload") {
       actual = totals.files;
     }
