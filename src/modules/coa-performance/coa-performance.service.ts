@@ -232,6 +232,13 @@ async function progressForCoa(
     return {
       metric,
       actual,
+      /** Structured client rows counted toward actual (client_rows metrics). */
+      clients: totals.clients,
+      /**
+       * File-only evidence from before client capture (still counted in actual).
+       * Used by UI to explain progress without listing clients.
+       */
+      legacyFiles: totals.legacyFiles,
       verified,
       incomplete,
       target: metric.monthlyTarget,
