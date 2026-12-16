@@ -39,6 +39,7 @@ import { staffFeedbackRouter } from "./modules/staff-feedback/staff-feedback.rou
 import { broadcastsRouter } from "./modules/broadcasts/broadcasts.routes.js";
 import { formTemplatesRouter } from "./modules/form-templates/form-templates.routes.js";
 import { evaluationsRouter } from "./modules/evaluations/evaluations.routes.js";
+import { locationMovesRouter } from "./modules/location-moves/location-moves.routes.js";
 
 /**
  * Builds the Express application (no listen).
@@ -108,6 +109,7 @@ export function createApp() {
   api.use("/broadcasts", broadcastsRouter);
   api.use("/form-templates", formTemplatesRouter);
   api.use("/evaluations", evaluationsRouter);
+  api.use("/location-moves", locationMovesRouter);
   api.use("/visit-coverage", visitCoverageRouter);
   app.use("/api/v1", api);
 

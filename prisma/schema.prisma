@@ -374,6 +374,8 @@ model User {
   formResponsesSubmitted  FormResponse[]      @relation("FormResponseSubmitter")
   evaluationCampaignsCreated EvaluationCampaign[] @relation("EvaluationCampaignCreator")
   evaluationSubmissions   EvaluationSubmission[] @relation("EvaluationSubmissionAgent")
+  locationMovesRequested  AgentLocationChangeRequest[] @relation("LocationMoveRequester")
+  locationMovesDecided    AgentLocationChangeRequest[] @relation("LocationMoveDecider")
 
   @@index([role])
   @@index([status])
@@ -511,6 +513,7 @@ model Agent {
   visits           Visit[]
   supportLogs      SupportLog[]
   trainingAttendance TrainingAttendance[]
+  locationChangeRequests AgentLocationChangeRequest[]
 
   @@index([tcUserId])
   @@index([recruitedByUserId])
@@ -521,6 +524,55 @@ model Agent {
   @@index([geoDistrict])
   @@index([name])
   @@map("agents")
+}
+
+enum LocationChangeStatus {
+  pending
+  approved
+  rejected
+  cancelled
+}
+
+/// Agent work-location move requiring Admin or destination-district TC approval.
+model AgentLocationChangeRequest {
+  id                 String               @id @default(cuid())
+  agentId            String               @map("agent_id")
+  requestedByUserId  String               @map("requested_by_user_id")
+  status             LocationChangeStatus @default(pending)
+  reason             String?
+
+  fromProvince       String               @map("from_province")
+  fromDistrict       String               @map("from_district")
+  fromSector         String               @map("from_sector")
+  fromCell           String               @map("from_cell")
+  fromVillage        String?              @map("from_village")
+  fromLat            Float                @map("from_lat")
+  fromLng            Float                @map("from_lng")
+  fromTcUserId       String?              @map("from_tc_user_id")
+
+  toProvince         String               @map("to_province")
+  toDistrict         String               @map("to_district")
+  toSector           String               @map("to_sector")
+  toCell             String               @map("to_cell")
+  toVillage          String?              @map("to_village")
+  toLat              Float?               @map("to_lat")
+  toLng              Float?               @map("to_lng")
+
+  decidedByUserId    String?              @map("decided_by_user_id")
+  decidedAt          DateTime?            @map("decided_at")
+  decisionNote       String?              @map("decision_note")
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+
+  agent       Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  requestedBy User  @relation("LocationMoveRequester", fields: [requestedByUserId], references: [id], onDelete: Restrict)
+  decidedBy   User? @relation("LocationMoveDecider", fields: [decidedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([agentId, status])
+  @@index([status, createdAt])
+  @@index([toDistrict, status])
+  @@index([requestedByUserId])
+  @@map("agent_location_change_requests")
 }
 
 /// Shareable registration link for a TC or COA.
