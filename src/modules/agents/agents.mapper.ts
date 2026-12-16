@@ -113,6 +113,8 @@ export type PublicAgent = {
   phone: string;
   email?: string;
   nidMasked: string;
+  /** Full NID when the viewer is allowed to see it; otherwise omitted. */
+  nidNumber?: string;
   nidVerified: boolean;
   status: ApiAgentStatus;
   networkRole: "Agent candidate" | "Irembo agent";
@@ -161,7 +163,12 @@ export type PublicAgent = {
 
 export function toPublicAgent(
   agent: Agent,
-  extras?: { tcName?: string; recruitedByName?: string },
+  extras?: {
+    tcName?: string;
+    recruitedByName?: string;
+    /** Decrypted NID when the caller may view it. */
+    nidNumber?: string | null;
+  },
 ): PublicAgent {
   const status = statusToApi(agent.status);
   return {
@@ -171,6 +178,7 @@ export function toPublicAgent(
     phone: agent.phone,
     email: agent.email ?? undefined,
     nidMasked: agent.nidMasked,
+    nidNumber: extras?.nidNumber || undefined,
     nidVerified: agent.nidVerified,
     status,
     networkRole: networkRoleLabel(status) as "Agent candidate" | "Irembo agent",

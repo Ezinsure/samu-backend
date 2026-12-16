@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
+import { encryptNid } from "../../lib/nid-crypto.js";
 import { prisma } from "../../lib/prisma.js";
 import { DEFAULT_AGENT_SERVICES } from "../agents/agents.mapper.js";
 import type { PublicRegisterInput } from "./public-network.schemas.js";
@@ -35,6 +36,7 @@ export async function registerFromPublicForm(input: PublicRegisterInput) {
       phone: input.telefone.trim(),
       email: input.email.trim().toLowerCase(),
       nidMasked: `1********${nidDigits.slice(-3)}`,
+      nidCiphertext: encryptNid(nidDigits),
       nidVerified: false,
       status: "Candidate",
       reviewStatus: "pending_review",

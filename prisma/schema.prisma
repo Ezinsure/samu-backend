@@ -454,6 +454,8 @@ model Agent {
   phone                  String
   email                  String?
   nidMasked              String         @map("nid_masked")
+  /// AES-GCM ciphertext of the full 16-digit NID (base64). Null for legacy rows.
+  nidCiphertext          String?        @map("nid_ciphertext")
   nidVerified            Boolean        @default(false) @map("nid_verified")
   status                 AgentStatus    @default(Candidate)
   reviewStatus           ReviewStatus   @default(accepted) @map("review_status")
