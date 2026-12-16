@@ -123,6 +123,28 @@ broadcastsRouter.get(
 );
 
 broadcastsRouter.get(
+  "/:id/deliveries.csv",
+  requireRoles(...HO_STAFF),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const result = await service.exportDeliveriesCsv(
+        String(req.params.id),
+        req.user,
+      );
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${result.filename}"`,
+      );
+      res.send(result.csv);
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+broadcastsRouter.get(
   "/:id",
   requireRoles(...HO_STAFF),
   async (req, res, next) => {
