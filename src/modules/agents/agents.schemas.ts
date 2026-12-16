@@ -92,6 +92,11 @@ export const agentInputSchema = z.object({
     }),
 });
 
+const ymdSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
+
 export const agentListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -109,6 +114,32 @@ export const agentListQuerySchema = z.object({
   sortBy: z.enum(["name", "lastVisit", "status"]).default("name"),
   sortDir: z.enum(["asc", "desc"]).default("asc"),
 });
+
+/** Admin/ops CSV export — same directory filters plus registration window. */
+export const agentExportQuerySchema = z
+  .object({
+    search: z.string().trim().max(200).optional(),
+    province: z.string().trim().max(120).optional(),
+    district: z.string().trim().max(120).optional(),
+    status: agentStatusSchema.optional(),
+    compliance: complianceSchema.optional(),
+    tcUserId: z.string().min(1).optional(),
+    createdFrom: ymdSchema.optional(),
+    createdTo: ymdSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (
+      value.createdFrom &&
+      value.createdTo &&
+      value.createdFrom > value.createdTo
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "createdFrom must be on or before createdTo",
+        path: ["createdFrom"],
+      });
+    }
+  });
 
 export const agentIdParamSchema = z.object({
   id: z.string().min(1),
@@ -131,4 +162,5 @@ export const assignTcSchema = z.object({
 
 export type AgentInput = z.infer<typeof agentInputSchema>;
 export type AgentListQuery = z.infer<typeof agentListQuerySchema>;
+export type AgentExportQuery = z.infer<typeof agentExportQuerySchema>;
 export type PipelineActionInput = z.infer<typeof pipelineActionSchema>;

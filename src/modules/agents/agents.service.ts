@@ -12,11 +12,82 @@ import {
   statusFromApi,
   type PublicAgent,
 } from "./agents.mapper.js";
+import { csvEscape } from "../../lib/csv.js";
 import type {
+  AgentExportQuery,
   AgentInput,
   AgentListQuery,
   PipelineActionInput,
 } from "./agents.schemas.js";
+
+const AGENT_EXPORT_MAX_ROWS = 10_000;
+
+function parseYmdStart(ymd: string): Date {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d!, 0, 0, 0, 0));
+}
+
+/** Exclusive end = start of the day after `ymd`. */
+function parseYmdEndExclusive(ymd: string): Date {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + 1, 0, 0, 0, 0));
+}
+
+function buildAgentWhere(
+  query: {
+    search?: string;
+    province?: string;
+    district?: string;
+    status?: AgentListQuery["status"];
+    compliance?: AgentListQuery["compliance"];
+    tcUserId?: string;
+    unassigned?: boolean;
+    reviewStatus?: AgentListQuery["reviewStatus"];
+    createdFrom?: string;
+    createdTo?: string;
+  },
+  viewer: AuthUser,
+): Prisma.AgentWhereInput | null {
+  const where: Prisma.AgentWhereInput = {};
+
+  if (viewer.role === "TERRITORY_COORDINATOR") {
+    where.tcUserId = viewer.id;
+  } else if (viewer.role === "COMMUNITY_OPPORTUNITY_ASSOCIATE") {
+    where.recruitedByUserId = viewer.id;
+  } else if (!isNationalReader(viewer.role) && viewer.role !== "ADMIN") {
+    return null;
+  }
+
+  if (query.tcUserId) where.tcUserId = query.tcUserId;
+  if (query.unassigned === true) where.tcUserId = null;
+  if (query.province) where.geoProvince = query.province;
+  if (query.district) where.geoDistrict = query.district;
+  if (query.status) where.status = statusFromApi(query.status);
+  if (query.compliance) where.compliance = query.compliance;
+  if (query.reviewStatus) where.reviewStatus = query.reviewStatus;
+  if (query.search) {
+    where.OR = [
+      { name: { contains: query.search, mode: "insensitive" } },
+      { code: { contains: query.search, mode: "insensitive" } },
+      { phone: { contains: query.search, mode: "insensitive" } },
+      { geoDistrict: { contains: query.search, mode: "insensitive" } },
+      { geoSector: { contains: query.search, mode: "insensitive" } },
+    ];
+  }
+
+  if (query.createdFrom || query.createdTo) {
+    where.createdAt = {
+      ...(query.createdFrom
+        ? { gte: parseYmdStart(query.createdFrom) }
+        : {}),
+      ...(query.createdTo
+        ? { lt: parseYmdEndExclusive(query.createdTo) }
+        : {}),
+    };
+  }
+
+  return where;
+}
 
 function canManageAgents(role: AuthUser["role"]): boolean {
   return role === "ADMIN";
@@ -140,34 +211,17 @@ export async function listAgents(
   data: PublicAgent[];
   meta: { page: number; pageSize: number; total: number; totalPages: number };
 }> {
-  const where: Prisma.AgentWhereInput = {};
-
-  if (viewer.role === "TERRITORY_COORDINATOR") {
-    where.tcUserId = viewer.id;
-  } else if (viewer.role === "COMMUNITY_OPPORTUNITY_ASSOCIATE") {
-    where.recruitedByUserId = viewer.id;
-  } else if (!isNationalReader(viewer.role) && viewer.role !== "ADMIN") {
+  const where = buildAgentWhere(query, viewer);
+  if (!where) {
     return {
       data: [],
-      meta: { page: query.page, pageSize: query.pageSize, total: 0, totalPages: 0 },
+      meta: {
+        page: query.page,
+        pageSize: query.pageSize,
+        total: 0,
+        totalPages: 0,
+      },
     };
-  }
-
-  if (query.tcUserId) where.tcUserId = query.tcUserId;
-  if (query.unassigned === true) where.tcUserId = null;
-  if (query.province) where.geoProvince = query.province;
-  if (query.district) where.geoDistrict = query.district;
-  if (query.status) where.status = statusFromApi(query.status);
-  if (query.compliance) where.compliance = query.compliance;
-  if (query.reviewStatus) where.reviewStatus = query.reviewStatus;
-  if (query.search) {
-    where.OR = [
-      { name: { contains: query.search, mode: "insensitive" } },
-      { code: { contains: query.search, mode: "insensitive" } },
-      { phone: { contains: query.search, mode: "insensitive" } },
-      { geoDistrict: { contains: query.search, mode: "insensitive" } },
-      { geoSector: { contains: query.search, mode: "insensitive" } },
-    ];
   }
 
   const orderBy: Prisma.AgentOrderByWithRelationInput =
@@ -202,6 +256,82 @@ export async function listAgents(
       total,
       totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
     },
+  };
+}
+
+/** HO staff CSV of the agent network, optionally filtered by registration dates. */
+export async function exportAgentsCsv(
+  query: AgentExportQuery,
+  viewer: AuthUser,
+): Promise<{ filename: string; csv: string; truncated: boolean }> {
+  if (viewer.role !== "ADMIN" && viewer.role !== "OPERATIONS_MANAGER") {
+    throw errors.forbidden();
+  }
+
+  const where = buildAgentWhere(query, viewer) ?? {};
+  const rows = await prisma.agent.findMany({
+    where,
+    include: {
+      tcUser: { select: { name: true } },
+      recruitedBy: { select: { name: true } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: AGENT_EXPORT_MAX_ROWS + 1,
+  });
+
+  const truncated = rows.length > AGENT_EXPORT_MAX_ROWS;
+  const slice = truncated ? rows.slice(0, AGENT_EXPORT_MAX_ROWS) : rows;
+
+  const header = [
+    "code",
+    "name",
+    "phone",
+    "email",
+    "nidMasked",
+    "nidVerified",
+    "status",
+    "reviewStatus",
+    "province",
+    "district",
+    "sector",
+    "cell",
+    "village",
+    "tcName",
+    "recruitedByName",
+    "compliance",
+    "clientsRegistered",
+    "createdAt",
+  ].join(",");
+
+  const lines = slice.map((row) =>
+    [
+      csvEscape(row.code),
+      csvEscape(row.name),
+      csvEscape(row.phone),
+      csvEscape(row.email),
+      csvEscape(row.nidMasked),
+      row.nidVerified ? "yes" : "no",
+      csvEscape(row.status),
+      csvEscape(row.reviewStatus),
+      csvEscape(row.geoProvince),
+      csvEscape(row.geoDistrict),
+      csvEscape(row.geoSector),
+      csvEscape(row.geoCell),
+      csvEscape(row.geoVillage),
+      csvEscape(row.tcUser?.name),
+      csvEscape(row.recruitedBy?.name),
+      csvEscape(row.compliance),
+      row.clientsRegistered,
+      csvEscape(row.createdAt.toISOString()),
+    ].join(","),
+  );
+
+  const from = query.createdFrom ?? "all";
+  const to = query.createdTo ?? "all";
+  return {
+    filename: `agent-network-${from}_to_${to}.csv`,
+    csv: `${header}\n${lines.join("\n")}\n`,
+    truncated,
   };
 }
 
