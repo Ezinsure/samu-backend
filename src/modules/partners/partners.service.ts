@@ -1,4 +1,5 @@
 import type { PartnerVerificationStatus, Prisma } from "@prisma/client";
+import { csvEscape, csvEscapeId } from "../../lib/csv.js";
 import { prisma } from "../../lib/prisma.js";
 import { errors } from "../../lib/errors.js";
 import type { AuthUser } from "../../types/express.js";
@@ -15,12 +16,6 @@ function currentUtcMonth(): string {
 
 function assertAdmin(viewer: AuthUser) {
   if (viewer.role !== "ADMIN") throw errors.forbidden();
-}
-
-function csvEscape(value: string | number | null | undefined): string {
-  const raw = value == null ? "" : String(value);
-  if (/[",\n]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
-  return raw;
 }
 
 function toPublicApplicant(
@@ -175,24 +170,22 @@ export async function exportApplicantsCsv(
 
   const lines = rows.map((row) =>
     [
-      row.fullName,
-      row.phone,
-      row.email,
-      row.nidNumber,
-      row.province,
-      row.district,
-      row.sector,
-      row.cell,
-      row.month,
-      row.verificationStatus,
-      row.externalRef,
-      row.verifiedAt?.toISOString() ?? "",
-      row.loggedBy.name,
-      row.loggedBy.email,
-      row.createdAt.toISOString(),
-    ]
-      .map(csvEscape)
-      .join(","),
+      csvEscape(row.fullName),
+      csvEscapeId(row.phone),
+      csvEscape(row.email),
+      csvEscapeId(row.nidNumber),
+      csvEscape(row.province),
+      csvEscape(row.district),
+      csvEscape(row.sector),
+      csvEscape(row.cell),
+      csvEscape(row.month),
+      csvEscape(row.verificationStatus),
+      csvEscape(row.externalRef),
+      csvEscape(row.verifiedAt?.toISOString() ?? ""),
+      csvEscape(row.loggedBy.name),
+      csvEscape(row.loggedBy.email),
+      csvEscape(row.createdAt.toISOString()),
+    ].join(","),
   );
 
   const csv = `${headers.join(",")}\n${lines.join("\n")}\n`;

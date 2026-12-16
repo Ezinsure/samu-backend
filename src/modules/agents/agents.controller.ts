@@ -1,6 +1,7 @@
 import type { RequestHandler } from "express";
 import { errors } from "../../lib/errors.js";
 import {
+  agentExportQuerySchema,
   agentIdParamSchema,
   agentInputSchema,
   agentListQuerySchema,
@@ -28,6 +29,25 @@ export const list: RequestHandler = async (req, res, next) => {
     const result = await agentsService.listAgents(query, req.user);
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ data: result.data, meta: result.meta });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const exportCsv: RequestHandler = async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const query = agentExportQuerySchema.parse(req.query);
+    const result = await agentsService.exportAgentsCsv(query, req.user);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${result.filename}"`,
+    );
+    if (result.truncated) {
+      res.setHeader("X-Export-Truncated", "true");
+    }
+    res.send(result.csv);
   } catch (error) {
     next(error);
   }

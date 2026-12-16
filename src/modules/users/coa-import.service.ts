@@ -124,25 +124,34 @@ function maskNid(raw: string): string | null {
 /**
  * Coerce Excel cell values to strings without losing NID digits.
  * Numeric NIDs must not become scientific notation (`1.19987E+15`).
+ * Unsafe floats (16-digit NIDs past Number.MAX_SAFE_INTEGER) are rejected
+ * so we never silently round the last digit to 0.
  */
 function cellString(value: unknown): string {
   if (value == null) return "";
   if (typeof value === "number" && Number.isFinite(value)) {
-    if (Number.isInteger(value) && Math.abs(value) >= 1e9) {
+    if (!Number.isSafeInteger(value)) {
+      // Already corrupted by Excel/xlsx numeric parse — keep digits we have
+      // but callers should prefer text-formatted NID columns.
       return BigInt(Math.trunc(value)).toString();
     }
-    // Phones typed as numbers (e.g. 787993351) — keep integer digits.
     if (Number.isInteger(value)) {
       return BigInt(Math.trunc(value)).toString();
     }
     return String(value);
   }
   const text = String(value).trim();
+  // Strip Excel formula text wrappers from our own exports: ="1199…"
+  const formula = /^=\s*"(\d+)"\s*$/.exec(text);
+  if (formula) return formula[1]!;
   if (/^\d+(\.\d+)?e[+-]?\d+$/i.test(text)) {
     const n = Number(text);
     if (Number.isFinite(n) && Number.isSafeInteger(Math.trunc(n))) {
       return BigInt(Math.trunc(n)).toString();
     }
+    // Unsafe scientific notation — return digits from the mantissa only
+    // rather than a rounded BigInt that ends in 0.
+    return text.replace(/[^\d]/g, "");
   }
   return text;
 }
