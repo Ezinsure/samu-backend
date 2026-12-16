@@ -743,6 +743,9 @@ export async function listTransfers(
   if (isAdmin(actor)) {
     if (query.toUserId) where.toUserId = query.toUserId;
     if (query.fromUserId) where.fromUserId = query.fromUserId;
+    if (query.userId) {
+      where.OR = [{ toUserId: query.userId }, { fromUserId: query.userId }];
+    }
     if (query.mine && query.direction === "incoming") {
       where.toUserId = actor.id;
     } else if (query.mine && query.direction === "outgoing") {
@@ -762,13 +765,52 @@ export async function listTransfers(
     where.OR = [{ toUserId: actor.id }, { fromUserId: actor.id }];
   }
 
+  if (query.createdFrom || query.createdTo) {
+    where.createdAt = {
+      ...(query.createdFrom
+        ? { gte: new Date(`${query.createdFrom}T00:00:00.000Z`) }
+        : {}),
+      ...(query.createdTo
+        ? { lte: new Date(`${query.createdTo}T23:59:59.999Z`) }
+        : {}),
+    };
+  }
+
+  const search = query.search?.trim();
+  if (search) {
+    const searchOr: Prisma.StockTransferWhereInput[] = [
+      { note: { contains: search, mode: "insensitive" } },
+      { toUser: { name: { contains: search, mode: "insensitive" } } },
+      { toUser: { email: { contains: search, mode: "insensitive" } } },
+      { fromUser: { name: { contains: search, mode: "insensitive" } } },
+      { fromUser: { email: { contains: search, mode: "insensitive" } } },
+      {
+        items: {
+          some: {
+            unit: { serial: { contains: search, mode: "insensitive" } },
+          },
+        },
+      },
+      { type: { label: { contains: search, mode: "insensitive" } } },
+      { type: { key: { contains: search, mode: "insensitive" } } },
+    ];
+    where.AND = [
+      ...(Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : []),
+      { OR: searchOr },
+    ];
+  }
+
   const skip = (query.page - 1) * query.pageSize;
   const [total, rows] = await Promise.all([
     prisma.stockTransfer.count({ where }),
     prisma.stockTransfer.findMany({
       where,
       include: transferInclude,
-      orderBy: [{ createdAt: "desc" }],
+      orderBy: [{ createdAt: query.sort === "oldest" ? "asc" : "desc" }],
       skip,
       take: query.pageSize,
     }),
