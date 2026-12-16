@@ -370,6 +370,8 @@ model User {
   staffFeedbackAuthored   StaffFeedback[]     @relation("StaffFeedbackAuthor")
   broadcastCampaignsCreated BroadcastCampaign[] @relation("BroadcastCampaignCreator")
   broadcastDeliveries     BroadcastDelivery[] @relation("BroadcastDeliveryRecipient")
+  formTemplatesCreated    FormTemplate[]      @relation("FormTemplateCreator")
+  formResponsesSubmitted  FormResponse[]      @relation("FormResponseSubmitter")
 
   @@index([role])
   @@index([status])
@@ -1588,4 +1590,77 @@ model BroadcastDelivery {
   @@index([toUserId])
   @@index([status, createdAt])
   @@map("broadcast_deliveries")
+}
+
+/// Shared form-builder templates (visit capture, evaluations, attendance meta).
+enum FormTemplatePurpose {
+  visit
+  evaluation
+  attendance_meta
+}
+
+enum FormTemplateStatus {
+  draft
+  published
+  archived
+}
+
+model FormTemplate {
+  id              String              @id @default(cuid())
+  key             String              @unique
+  title           String
+  description     String?
+  purpose         FormTemplatePurpose
+  /// Role that owns/edits this template family (typically IREMBO_PARTNER).
+  ownerRole       UserRole            @map("owner_role")
+  status          FormTemplateStatus  @default(draft)
+  createdByUserId String              @map("created_by_user_id")
+  createdAt       DateTime            @default(now()) @map("created_at")
+  updatedAt       DateTime            @updatedAt @map("updated_at")
+
+  createdBy User                 @relation("FormTemplateCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  versions  FormTemplateVersion[]
+
+  @@index([purpose, status])
+  @@index([ownerRole])
+  @@map("form_templates")
+}
+
+/// Immutable published snapshot (or editable draft version = latest unpublished).
+model FormTemplateVersion {
+  id          String    @id @default(cuid())
+  templateId  String    @map("template_id")
+  version     Int
+  /// [{ id, title, sortOrder, questions: [{ id, type, label, required, options?, sortOrder }] }]
+  tabsJson    Json      @map("tabs_json")
+  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  template  FormTemplate   @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  responses FormResponse[]
+
+  @@unique([templateId, version])
+  @@index([templateId, publishedAt])
+  @@map("form_template_versions")
+}
+
+/// Answers submitted against a published template version (visit / eval / etc.).
+model FormResponse {
+  id                String   @id @default(cuid())
+  templateVersionId String   @map("template_version_id")
+  /// visit | agent | meeting | evaluation_campaign
+  subjectType       String   @map("subject_type")
+  subjectId         String   @map("subject_id")
+  submittedByUserId String   @map("submitted_by_user_id")
+  /// { [questionId]: string | string[] | boolean | number }
+  answersJson       Json     @map("answers_json")
+  submittedAt       DateTime @default(now()) @map("submitted_at")
+
+  templateVersion FormTemplateVersion @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  submittedBy     User                @relation("FormResponseSubmitter", fields: [submittedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([subjectType, subjectId])
+  @@index([templateVersionId])
+  @@index([submittedByUserId])
+  @@map("form_responses")
 }
