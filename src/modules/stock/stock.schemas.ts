@@ -283,6 +283,18 @@ export const listTransfersQuerySchema = z.object({
   kind: z.enum(["assignment", "return"]).optional(),
   toUserId: z.string().trim().min(1).optional(),
   fromUserId: z.string().trim().min(1).optional(),
+  /** Match either assignee or sender (admin filter-by-user). */
+  userId: z.string().trim().min(1).optional(),
+  search: z.string().trim().max(120).optional(),
+  createdFrom: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  createdTo: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  sort: z.enum(["newest", "oldest"]).default("newest"),
   mine: z
     .enum(["true", "false"])
     .optional()
