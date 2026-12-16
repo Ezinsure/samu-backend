@@ -652,6 +652,38 @@ export async function getBroadcast(id: string, actor: AuthUser) {
   return toPublicCampaign(row);
 }
 
+function mapDeliveryRow(d: {
+  id: string;
+  toEmail: string;
+  subject: string;
+  status: string;
+  attempts: number;
+  errorMessage: string | null;
+  sentAt: Date | null;
+  payload: unknown;
+  toUser: { id: string; name: string; role: string };
+}) {
+  const payload =
+    d.payload && typeof d.payload === "object" && !Array.isArray(d.payload)
+      ? (d.payload as Record<string, unknown>)
+      : {};
+  return {
+    id: d.id,
+    toEmail: d.toEmail,
+    subject: d.subject,
+    status: d.status,
+    attempts: d.attempts,
+    errorMessage: d.errorMessage ?? undefined,
+    sentAt: d.sentAt?.toISOString(),
+    toUser: d.toUser,
+    body: typeof payload.body === "string" ? payload.body : undefined,
+    recipientRole:
+      typeof payload.recipientRole === "string"
+        ? payload.recipientRole
+        : d.toUser.role,
+  };
+}
+
 export async function listDeliveries(
   campaignId: string,
   query: ListDeliveriesQuery,
@@ -687,34 +719,81 @@ export async function listDeliveries(
   ]);
 
   return {
-    data: rows.map((d) => {
-      const payload =
-        d.payload && typeof d.payload === "object" && !Array.isArray(d.payload)
-          ? (d.payload as Record<string, unknown>)
-          : {};
-      return {
-        id: d.id,
-        toEmail: d.toEmail,
-        subject: d.subject,
-        status: d.status,
-        attempts: d.attempts,
-        errorMessage: d.errorMessage ?? undefined,
-        sentAt: d.sentAt?.toISOString(),
-        toUser: d.toUser,
-        body:
-          typeof payload.body === "string" ? payload.body : undefined,
-        recipientRole:
-          typeof payload.recipientRole === "string"
-            ? payload.recipientRole
-            : d.toUser.role,
-      };
-    }),
+    data: rows.map(mapDeliveryRow),
     meta: {
       page: query.page,
       pageSize: query.pageSize,
       total,
       totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
     },
+  };
+}
+
+/** CSV of every delivery for a campaign (name, email, subject, content, status, date). */
+export async function exportDeliveriesCsv(
+  campaignId: string,
+  actor: AuthUser,
+): Promise<{ filename: string; csv: string }> {
+  assertHo(actor);
+  const campaign = await prisma.broadcastCampaign.findUnique({
+    where: { id: campaignId },
+    select: { id: true, subject: true },
+  });
+  if (!campaign) throw errors.notFound("Campaign not found");
+
+  const rows = await prisma.broadcastDelivery.findMany({
+    where: { campaignId },
+    select: {
+      id: true,
+      toEmail: true,
+      subject: true,
+      status: true,
+      attempts: true,
+      errorMessage: true,
+      sentAt: true,
+      payload: true,
+      toUser: { select: { id: true, name: true, role: true } },
+    },
+    orderBy: { createdAt: "asc" },
+    take: 20_000,
+  });
+
+  const header = [
+    "name",
+    "email",
+    "subject",
+    "content",
+    "status",
+    "sentAt",
+    "errorMessage",
+  ].join(",");
+
+  const escape = (value: string | number | undefined | null) => {
+    const raw = value == null ? "" : String(value);
+    if (/[",\n\r]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
+    return raw;
+  };
+
+  const lines = rows.map((row) => {
+    const mapped = mapDeliveryRow(row);
+    return [
+      escape(mapped.toUser.name),
+      escape(mapped.toEmail),
+      escape(mapped.subject),
+      escape(mapped.body),
+      escape(mapped.status),
+      escape(mapped.sentAt),
+      escape(mapped.errorMessage),
+    ].join(",");
+  });
+
+  const safeName = campaign.subject
+    .replace(/[^a-zA-Z0-9-_]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 40);
+  return {
+    filename: `broadcast-${safeName || campaign.id}-deliveries.csv`,
+    csv: `${header}\n${lines.join("\n")}\n`,
   };
 }
 
