@@ -538,30 +538,36 @@ model InviteLink {
 }
 
 model TrainingSession {
-  id          String   @id @default(cuid())
-  title       String?
-  sessionDate DateTime @map("session_date") @db.Date
-  uploadedByUserId String @map("uploaded_by_user_id")
-  createdAt   DateTime @default(now()) @map("created_at")
+  id               String   @id @default(cuid())
+  title            String?
+  sessionDate      DateTime @map("session_date") @db.Date
+  uploadedByUserId String   @map("uploaded_by_user_id")
+  /// Opaque token for authenticated agent check-in links.
+  attendanceToken  String?  @unique @map("attendance_token")
+  /// When false, check-in links reject new attendance.
+  attendanceOpen   Boolean  @default(true) @map("attendance_open")
+  createdAt        DateTime @default(now()) @map("created_at")
 
-  uploadedBy  User @relation("TrainingUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
-  attendance  TrainingAttendance[]
+  uploadedBy User                 @relation("TrainingUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  attendance TrainingAttendance[]
 
   @@index([sessionDate])
   @@map("training_sessions")
 }
 
 model TrainingAttendance {
-  id               String  @id @default(cuid())
-  sessionId        String  @map("session_id")
-  agentId          String? @map("agent_id")
-  email            String
-  attended         Boolean @default(true)
-  followUpNote     String? @map("follow_up_note")
+  id           String   @id @default(cuid())
+  sessionId    String   @map("session_id")
+  agentId      String?  @map("agent_id")
+  email        String
+  attended     Boolean  @default(true)
+  followUpNote String?  @map("follow_up_note")
+  checkedInAt  DateTime? @map("checked_in_at")
 
   session TrainingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   agent   Agent?          @relation(fields: [agentId], references: [id], onDelete: SetNull)
 
+  @@unique([sessionId, agentId])
   @@index([sessionId])
   @@index([agentId])
   @@index([email])
