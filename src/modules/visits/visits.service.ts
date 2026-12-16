@@ -14,6 +14,11 @@ import { getGpsThresholdMeters } from "../../lib/settings.js";
 import { getSignedPhotoUrl, uploadVisitPhoto } from "../../lib/storage.js";
 import { isNationalReader } from "../../lib/tc-scope.js";
 import type { AuthUser } from "../../types/express.js";
+import {
+  assertAnswersComplete,
+  getPublishedVersionOrThrow,
+  submitResponse,
+} from "../form-templates/form-templates.service.js";
 import type {
   VisitCreateInput,
   VisitListQuery,
@@ -398,6 +403,23 @@ export async function createVisit(
     throw errors.forbidden("You can only visit agents assigned to you");
   }
 
+  const formChecklist =
+    input.checklist &&
+    typeof input.checklist === "object" &&
+    "kind" in input.checklist &&
+    input.checklist.kind === "form"
+      ? input.checklist
+      : null;
+  if (formChecklist) {
+    const version = await getPublishedVersionOrThrow(
+      formChecklist.templateVersionId,
+    );
+    if (version.template.purpose !== "visit") {
+      throw errors.badRequest("Template is not a visit form");
+    }
+    assertAnswersComplete(version.tabsJson, formChecklist.answers);
+  }
+
   const started = new Date(input.startedAt);
   const ended = new Date(input.endedAt);
   if (
@@ -513,6 +535,18 @@ export async function createVisit(
     },
     "Visit created",
   );
+
+  if (formChecklist) {
+    await submitResponse(
+      {
+        templateVersionId: formChecklist.templateVersionId,
+        subjectType: "visit",
+        subjectId: visit.id,
+        answers: formChecklist.answers,
+      },
+      viewer,
+    );
+  }
 
   await writeAuditLog({
     actorUserId: viewer.id,
