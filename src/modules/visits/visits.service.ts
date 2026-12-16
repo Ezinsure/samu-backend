@@ -398,15 +398,6 @@ export async function createVisit(
     throw errors.forbidden("You can only visit agents assigned to you");
   }
 
-  if (
-    input.checklist.internetAvailable &&
-    !input.checklist.internetType?.trim()
-  ) {
-    throw errors.badRequest(
-      "Select an internet type when internet is available",
-    );
-  }
-
   const started = new Date(input.startedAt);
   const ended = new Date(input.endedAt);
   if (
@@ -490,7 +481,7 @@ export async function createVisit(
       data: {
         lastVisitAt: ended,
         compliance: "green",
-        servicesJson: input.checklist,
+        // Branding checklist is visit-scoped; do not overwrite agent readiness services.
       },
     }),
     ...(fraudId

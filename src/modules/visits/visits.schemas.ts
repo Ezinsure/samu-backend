@@ -2,6 +2,7 @@ import { z } from "zod";
 import { serviceLineSchema } from "../../lib/service-lines.js";
 
 export const VISIT_PURPOSES = [
+  "Agent Visit",
   "Ezinsure Support",
   "Performance Review",
   "Problem Solving",
@@ -13,6 +14,16 @@ export const VISIT_PURPOSES = [
 
 export const visitPurposeSchema = z.enum(VISIT_PURPOSES);
 
+/** Default purpose after the capture form dropped the purpose field. */
+export const DEFAULT_VISIT_PURPOSE = "Agent Visit" as const;
+
+/** Interim branding checklist (jacket / badge / tariff) until Irembo form templates ship. */
+export const visitBrandingChecklistSchema = z.object({
+  jacket: z.boolean(),
+  badge: z.boolean(),
+  tariff: z.boolean(),
+});
+
 export const visitValidationSchema = z.enum(["accepted", "flagged", "rejected"]);
 
 export const confirmationStatusSchema = z.enum([
@@ -23,23 +34,6 @@ export const confirmationStatusSchema = z.enum([
   "delivery_failed",
 ]);
 
-/** Matches frontend AgentServices / agents.mapper AgentServices. */
-export const agentServicesSchema = z.object({
-  iremboTools: z.boolean(),
-  insuranceTools: z.boolean(),
-  telecomTools: z.boolean(),
-  bkTools: z.boolean(),
-  smartphone: z.boolean(),
-  printer: z.boolean(),
-  internetAvailable: z.boolean(),
-  internetType: z.string().trim().max(80).optional(),
-  brandingVisible: z.boolean(),
-  trainedOnServices: z.boolean(),
-  activelySelling: z.boolean(),
-  cleanCookingTools: z.boolean().optional(),
-  starlinkReady: z.boolean().optional(),
-});
-
 export const visitPhotoRefSchema = z.object({
   storageKey: z.string().min(1).max(512),
   fileName: z.string().trim().min(1).max(200),
@@ -49,7 +43,8 @@ export const visitPhotoRefSchema = z.object({
 
 export const visitCreateSchema = z.object({
   agentId: z.string().min(1),
-  purpose: visitPurposeSchema,
+  /** Omitted on new capture UI — defaults to Agent Visit. */
+  purpose: visitPurposeSchema.optional().default(DEFAULT_VISIT_PURPOSE),
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime(),
   location: z.object({
@@ -70,10 +65,11 @@ export const visitCreateSchema = z.object({
   outcome: z.string().trim().min(1).max(4000),
   challenges: z.string().trim().max(2000).optional(),
   supportNeeded: z.string().trim().max(2000).optional(),
-  checklist: agentServicesSchema,
+  checklist: visitBrandingChecklistSchema,
   photos: z.array(visitPhotoRefSchema).min(1).max(10),
   deviceInfo: z.string().trim().max(500).optional(),
-  serviceLines: z.array(serviceLineSchema).max(6).optional(),
+  /** Single primary service line preferred; array kept for compatibility. */
+  serviceLines: z.array(serviceLineSchema).min(1).max(6).optional(),
 });
 
 export const visitListQuerySchema = z.object({
