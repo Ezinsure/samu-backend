@@ -12,13 +12,57 @@ import {
   statusFromApi,
   type PublicAgent,
 } from "./agents.mapper.js";
-import { csvEscape } from "../../lib/csv.js";
+import { csvEscape, csvEscapeId } from "../../lib/csv.js";
+import { decryptNid, encryptNid } from "../../lib/nid-crypto.js";
 import type {
   AgentExportQuery,
   AgentInput,
   AgentListQuery,
   PipelineActionInput,
 } from "./agents.schemas.js";
+
+/** Roles that may see / export the full National ID. */
+function canViewFullNid(
+  viewer: AuthUser,
+  agent?: { tcUserId: string | null; recruitedByUserId: string | null; id?: string },
+): boolean {
+  if (
+    viewer.role === "ADMIN" ||
+    viewer.role === "OPERATIONS_MANAGER" ||
+    viewer.role === "MD_VIEWER"
+  ) {
+    return true;
+  }
+  // IREMBO_PARTNER added in a later migration — tolerate until enum exists.
+  if ((viewer.role as string) === "IREMBO_PARTNER") return true;
+  if (!agent) return false;
+  if (viewer.role === "TERRITORY_COORDINATOR" && agent.tcUserId === viewer.id) {
+    return true;
+  }
+  if (
+    viewer.role === "COMMUNITY_OPPORTUNITY_ASSOCIATE" &&
+    agent.recruitedByUserId === viewer.id
+  ) {
+    return true;
+  }
+  if (viewer.role === "AGENT" && viewer.agentId && viewer.agentId === agent.id) {
+    return true;
+  }
+  return false;
+}
+
+function nidForViewer(
+  agent: {
+    nidCiphertext: string | null;
+    tcUserId: string | null;
+    recruitedByUserId: string | null;
+    id: string;
+  },
+  viewer: AuthUser,
+): string | undefined {
+  if (!canViewFullNid(viewer, agent)) return undefined;
+  return decryptNid(agent.nidCiphertext) ?? undefined;
+}
 
 const AGENT_EXPORT_MAX_ROWS = 10_000;
 
@@ -150,8 +194,32 @@ async function nextAgentCode(): Promise<string> {
   return `AGT-NEW-${String(max + 1).padStart(3, "0")}`;
 }
 
-function profileFieldsFromInput(input: AgentInput) {
-  return {
+type AgentProfileFields = {
+  age: number | null;
+  gender: string | null;
+  education: string | null;
+  tin: string | null;
+  businessType: string | null;
+  venue: string | null;
+  emergencyContactName: string | null;
+  emergencyContactPhone: string | null;
+  criminalRecordBillId: string | null;
+  certificateStorageKey: string | null;
+  hasPrinterScanner: boolean;
+  hasComputer: boolean;
+  officeType: AgentInput["officeType"] | null;
+  building: string | null;
+  geoVillage: string | null;
+  nidMasked?: string;
+  nidCiphertext?: string | null;
+};
+
+function profileFieldsFromInput(
+  input: AgentInput,
+  opts?: { requireNid?: boolean },
+): AgentProfileFields {
+  const digits = input.nidNumber?.replace(/\D/g, "") ?? "";
+  const base: AgentProfileFields = {
     age: input.age ?? null,
     gender: input.gender?.trim() || null,
     education: input.education?.trim() || null,
@@ -167,10 +235,26 @@ function profileFieldsFromInput(input: AgentInput) {
     officeType: input.officeType ?? null,
     building: input.building?.trim() || null,
     geoVillage: input.geo.village?.trim() || null,
-    nidMasked: input.nidNumber
-      ? `1********${input.nidNumber.replace(/\D/g, "").slice(-3)}`
-      : maskNidFromPhone(input.phone),
   };
+
+  if (digits) {
+    return {
+      ...base,
+      nidMasked: `1********${digits.slice(-3)}`,
+      nidCiphertext: encryptNid(digits),
+    };
+  }
+
+  if (opts?.requireNid) {
+    return {
+      ...base,
+      nidMasked: maskNidFromPhone(input.phone),
+      nidCiphertext: null,
+    };
+  }
+
+  // Edit without a new NID — leave mask/ciphertext unchanged.
+  return base;
 }
 
 export async function getFilterOptions(viewer: AuthUser) {
@@ -248,6 +332,7 @@ export async function listAgents(
       toPublicAgent(row, {
         tcName: row.tcUser?.name,
         recruitedByName: row.recruitedBy?.name,
+        nidNumber: nidForViewer(row, viewer),
       }),
     ),
     meta: {
@@ -287,8 +372,21 @@ export async function exportAgentsCsv(
     "name",
     "phone",
     "email",
-    "nidMasked",
+    "nidNumber",
     "nidVerified",
+    "age",
+    "gender",
+    "education",
+    "tin",
+    "businessType",
+    "venue",
+    "building",
+    "officeType",
+    "emergencyContactName",
+    "emergencyContactPhone",
+    "criminalRecordBillId",
+    "hasPrinterScanner",
+    "hasComputer",
     "status",
     "reviewStatus",
     "province",
@@ -300,17 +398,33 @@ export async function exportAgentsCsv(
     "recruitedByName",
     "compliance",
     "clientsRegistered",
+    "examScore",
+    "iremboAccountCreatedAt",
     "createdAt",
   ].join(",");
 
-  const lines = slice.map((row) =>
-    [
+  const lines = slice.map((row) => {
+    const fullNid = decryptNid(row.nidCiphertext) ?? row.nidMasked;
+    return [
       csvEscape(row.code),
       csvEscape(row.name),
       csvEscape(row.phone),
       csvEscape(row.email),
-      csvEscape(row.nidMasked),
+      csvEscapeId(fullNid),
       row.nidVerified ? "yes" : "no",
+      row.age ?? "",
+      csvEscape(row.gender),
+      csvEscape(row.education),
+      csvEscape(row.tin),
+      csvEscape(row.businessType),
+      csvEscape(row.venue),
+      csvEscape(row.building),
+      csvEscape(row.officeType),
+      csvEscape(row.emergencyContactName),
+      csvEscape(row.emergencyContactPhone),
+      csvEscape(row.criminalRecordBillId),
+      row.hasPrinterScanner ? "yes" : "no",
+      row.hasComputer ? "yes" : "no",
       csvEscape(row.status),
       csvEscape(row.reviewStatus),
       csvEscape(row.geoProvince),
@@ -322,9 +436,11 @@ export async function exportAgentsCsv(
       csvEscape(row.recruitedBy?.name),
       csvEscape(row.compliance),
       row.clientsRegistered,
+      row.examScore ?? "",
+      csvEscape(row.iremboAccountCreatedAt?.toISOString()),
       csvEscape(row.createdAt.toISOString()),
-    ].join(","),
-  );
+    ].join(",");
+  });
 
   const from = query.createdFrom ?? "all";
   const to = query.createdTo ?? "all";
@@ -372,6 +488,7 @@ export async function getAgentDetail(id: string, viewer: AuthUser) {
     agent: toPublicAgent(agent, {
       tcName: agent.tcUser?.name,
       recruitedByName: agent.recruitedBy?.name,
+      nidNumber: nidForViewer(agent, viewer),
     }),
     visits: recentVisits.map((visit) => ({
       id: visit.id,
@@ -448,7 +565,7 @@ export async function createAgent(
   const id = `agent-${Date.now()}`;
   const now = new Date();
   const services = { ...DEFAULT_AGENT_SERVICES, ...(input.services ?? {}) };
-  const profile = profileFieldsFromInput(input);
+  const profile = profileFieldsFromInput(input, { requireNid: true });
 
   const ops: Prisma.PrismaPromise<unknown>[] = [
     prisma.agent.create({
@@ -461,7 +578,23 @@ export async function createAgent(
         nidVerified: input.nidVerified ?? false,
         status: statusFromApi(input.status ?? "Candidate"),
         reviewStatus: "accepted",
-        ...profile,
+        nidMasked: profile.nidMasked ?? maskNidFromPhone(input.phone),
+        nidCiphertext: profile.nidCiphertext ?? null,
+        age: profile.age,
+        gender: profile.gender,
+        education: profile.education,
+        tin: profile.tin,
+        businessType: profile.businessType,
+        venue: profile.venue,
+        emergencyContactName: profile.emergencyContactName,
+        emergencyContactPhone: profile.emergencyContactPhone,
+        criminalRecordBillId: profile.criminalRecordBillId,
+        certificateStorageKey: profile.certificateStorageKey,
+        hasPrinterScanner: profile.hasPrinterScanner,
+        hasComputer: profile.hasComputer,
+        officeType: profile.officeType,
+        building: profile.building,
+        geoVillage: profile.geoVillage,
         geoProvince: input.geo.province,
         geoDistrict: input.geo.district,
         geoSector: input.geo.sector,
@@ -512,6 +645,7 @@ export async function createAgent(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
+    nidNumber: nidForViewer(agent, actor),
   });
 }
 
@@ -615,6 +749,7 @@ export async function updateAgent(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
+    nidNumber: nidForViewer(agent, actor),
   });
 }
 
@@ -701,6 +836,7 @@ export async function applyPipelineAction(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
+    nidNumber: nidForViewer(agent, actor),
   });
 }
 
@@ -732,6 +868,7 @@ export async function reviewAgent(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
+    nidNumber: nidForViewer(agent, actor),
   });
 }
 
@@ -772,6 +909,7 @@ export async function assignTerritoryCoordinator(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
+    nidNumber: nidForViewer(agent, actor),
   });
 }
 
