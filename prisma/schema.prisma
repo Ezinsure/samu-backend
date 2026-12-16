@@ -372,6 +372,8 @@ model User {
   broadcastDeliveries     BroadcastDelivery[] @relation("BroadcastDeliveryRecipient")
   formTemplatesCreated    FormTemplate[]      @relation("FormTemplateCreator")
   formResponsesSubmitted  FormResponse[]      @relation("FormResponseSubmitter")
+  evaluationCampaignsCreated EvaluationCampaign[] @relation("EvaluationCampaignCreator")
+  evaluationSubmissions   EvaluationSubmission[] @relation("EvaluationSubmissionAgent")
 
   @@index([role])
   @@index([status])
@@ -1637,13 +1639,14 @@ model FormTemplateVersion {
   id          String    @id @default(cuid())
   templateId  String    @map("template_id")
   version     Int
-  /// [{ id, title, sortOrder, questions: [{ id, type, label, required, options?, sortOrder }] }]
+  /// [{ id, title, sortOrder, questions: [{ id, type, label, required, options?, sortOrder, correctOption? }] }]
   tabsJson    Json      @map("tabs_json")
   publishedAt DateTime? @map("published_at")
   createdAt   DateTime  @default(now()) @map("created_at")
 
-  template  FormTemplate   @relation(fields: [templateId], references: [id], onDelete: Cascade)
-  responses FormResponse[]
+  template             FormTemplate          @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  responses            FormResponse[]
+  evaluationCampaigns  EvaluationCampaign[]
 
   @@unique([templateId, version])
   @@index([templateId, publishedAt])
@@ -1662,11 +1665,65 @@ model FormResponse {
   answersJson       Json     @map("answers_json")
   submittedAt       DateTime @default(now()) @map("submitted_at")
 
-  templateVersion FormTemplateVersion @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
-  submittedBy     User                @relation("FormResponseSubmitter", fields: [submittedByUserId], references: [id], onDelete: Restrict)
+  templateVersion        FormTemplateVersion    @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  submittedBy            User                   @relation("FormResponseSubmitter", fields: [submittedByUserId], references: [id], onDelete: Restrict)
+  evaluationSubmission   EvaluationSubmission?
 
   @@index([subjectType, subjectId])
   @@index([templateVersionId])
   @@index([submittedByUserId])
   @@map("form_responses")
+}
+
+enum EvaluationCampaignStatus {
+  draft
+  open
+  closed
+}
+
+/// Native agent evaluation campaign (Irembo publishes; agents submit once).
+model EvaluationCampaign {
+  id                String                   @id @default(cuid())
+  title             String
+  description       String?
+  templateVersionId String                   @map("template_version_id")
+  status            EvaluationCampaignStatus @default(draft)
+  /// Optional Google Form (or other) link for WhatsApp bridge broadcasts.
+  externalLink      String?                  @map("external_link")
+  opensAt           DateTime?                @map("opens_at")
+  closesAt          DateTime?                @map("closes_at")
+  publishedAt       DateTime?                @map("published_at")
+  createdByUserId   String                   @map("created_by_user_id")
+  createdAt         DateTime                 @default(now()) @map("created_at")
+  updatedAt         DateTime                 @updatedAt @map("updated_at")
+
+  templateVersion FormTemplateVersion     @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  createdBy       User                    @relation("EvaluationCampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  submissions     EvaluationSubmission[]
+
+  @@index([status, publishedAt])
+  @@index([templateVersionId])
+  @@index([createdByUserId])
+  @@map("evaluation_campaigns")
+}
+
+model EvaluationSubmission {
+  id             String   @id @default(cuid())
+  campaignId     String   @map("campaign_id")
+  agentUserId    String   @map("agent_user_id")
+  agentId        String?  @map("agent_id")
+  formResponseId String   @unique @map("form_response_id")
+  scoreCorrect   Int      @map("score_correct")
+  scoreTotal     Int      @map("score_total")
+  percent        Float
+  submittedAt    DateTime @default(now()) @map("submitted_at")
+
+  campaign     EvaluationCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  agentUser    User               @relation("EvaluationSubmissionAgent", fields: [agentUserId], references: [id], onDelete: Restrict)
+  formResponse FormResponse       @relation(fields: [formResponseId], references: [id], onDelete: Restrict)
+
+  @@unique([campaignId, agentUserId])
+  @@index([campaignId, percent])
+  @@index([agentUserId])
+  @@map("evaluation_submissions")
 }

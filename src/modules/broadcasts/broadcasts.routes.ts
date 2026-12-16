@@ -11,14 +11,18 @@ import {
 } from "./broadcasts.schemas.js";
 import * as service from "./broadcasts.service.js";
 
-const HO_STAFF = ["ADMIN", "OPERATIONS_MANAGER"] as const;
+const BROADCAST_ROLES = [
+  "ADMIN",
+  "OPERATIONS_MANAGER",
+  "IREMBO_PARTNER",
+] as const;
 
 export const broadcastsRouter = Router();
 broadcastsRouter.use(authenticate);
 
 broadcastsRouter.get(
   "/meta",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (_req, res, next) => {
     try {
       res.json({ data: service.getBroadcastMeta() });
@@ -30,7 +34,7 @@ broadcastsRouter.get(
 
 broadcastsRouter.get(
   "/users",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -44,7 +48,7 @@ broadcastsRouter.get(
 
 broadcastsRouter.get(
   "/",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -59,7 +63,7 @@ broadcastsRouter.get(
 
 broadcastsRouter.post(
   "/resolve-audience",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -74,7 +78,7 @@ broadcastsRouter.post(
 
 broadcastsRouter.post(
   "/preview",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -90,7 +94,7 @@ broadcastsRouter.post(
 broadcastsRouter.post(
   "/",
   requireWrite,
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -105,7 +109,7 @@ broadcastsRouter.post(
 
 broadcastsRouter.get(
   "/:id/deliveries",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -124,7 +128,7 @@ broadcastsRouter.get(
 
 broadcastsRouter.get(
   "/:id/deliveries.csv",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -146,7 +150,7 @@ broadcastsRouter.get(
 
 broadcastsRouter.get(
   "/:id",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -161,7 +165,7 @@ broadcastsRouter.get(
 broadcastsRouter.post(
   "/:id/process",
   requireWrite,
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();

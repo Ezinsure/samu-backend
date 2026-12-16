@@ -23,6 +23,8 @@ export const formQuestionSchema = z.object({
   required: z.boolean().default(false),
   options: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
   sortOrder: z.number().int().min(0).default(0),
+  /** Auto-grade key for evaluations: option label, or "yes"/"no" for yes_no. */
+  correctOption: z.string().trim().min(1).max(200).optional(),
 });
 
 export const formTabSchema = z.object({
