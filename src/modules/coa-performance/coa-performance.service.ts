@@ -22,6 +22,7 @@ import {
   consumeUnits,
   restoreUnitsForRef,
 } from "../stock/stock-sales.service.js";
+import { csvEscape, csvEscapeId } from "../../lib/csv.js";
 import { normalizeNidDigits } from "../../lib/field-validation.js";
 import {
   CLIENT_FIELD_REQUIREMENTS,
@@ -126,97 +127,71 @@ async function assertAccountRefAvailable(
   }
 }
 
-async function progressForCoa(
-  coaUserId: string,
-  period: string,
-  metrics: Awaited<ReturnType<typeof listMetrics>>,
+type MetricTotals = {
+  clients: number;
+  complete: number;
+  incomplete: number;
+  files: number;
+  /** File uploads on entries with no client rows (pre–client_rows migration). */
+  legacyFiles: number;
+};
+
+type EntryForTotals = {
+  metricId: string;
+  clientRows: Array<{ completionStatus: string }>;
+  _count: { clientRows: number; files: number };
+};
+
+function emptyMetricTotals(): MetricTotals {
+  return {
+    clients: 0,
+    complete: 0,
+    incomplete: 0,
+    files: 0,
+    legacyFiles: 0,
+  };
+}
+
+function accumulateEntryTotals(
+  totalsByMetric: Map<string, MetricTotals>,
+  entry: EntryForTotals,
 ) {
-  const enabled = metrics.filter((m) => m.enabled);
-  const entries = await prisma.coaPerformanceEntry.findMany({
-    where: { coaUserId, month: period },
-    include: {
-      clientRows: { select: { completionStatus: true } },
-      _count: { select: { clientRows: true, files: true } },
-    },
-  });
-
-  const totalsByMetric = new Map<
-    string,
-    {
-      clients: number;
-      complete: number;
-      incomplete: number;
-      files: number;
-      /** File uploads on entries with no client rows (pre–client_rows migration). */
-      legacyFiles: number;
-    }
-  >();
-  for (const entry of entries) {
-    const prev = totalsByMetric.get(entry.metricId) ?? {
-      clients: 0,
-      complete: 0,
-      incomplete: 0,
-      files: 0,
-      legacyFiles: 0,
-    };
-    let complete = 0;
-    let incomplete = 0;
-    for (const row of entry.clientRows) {
-      if (row.completionStatus === "incomplete") incomplete += 1;
-      else complete += 1;
-    }
-    const legacyFiles =
-      entry._count.clientRows === 0 ? entry._count.files : 0;
-    totalsByMetric.set(entry.metricId, {
-      clients: prev.clients + entry._count.clientRows,
-      complete: prev.complete + complete,
-      incomplete: prev.incomplete + incomplete,
-      files: prev.files + entry._count.files,
-      legacyFiles: prev.legacyFiles + legacyFiles,
-    });
+  const prev = totalsByMetric.get(entry.metricId) ?? emptyMetricTotals();
+  let complete = 0;
+  let incomplete = 0;
+  for (const row of entry.clientRows) {
+    if (row.completionStatus === "incomplete") incomplete += 1;
+    else complete += 1;
   }
-
-  const { start, end } = monthBounds(period);
-  const iremboCount = await prisma.agent.count({
-    where: {
-      recruitedByUserId: coaUserId,
-      createdAt: { gte: start, lt: end },
-    },
+  const legacyFiles = entry._count.clientRows === 0 ? entry._count.files : 0;
+  totalsByMetric.set(entry.metricId, {
+    clients: prev.clients + entry._count.clientRows,
+    complete: prev.complete + complete,
+    incomplete: prev.incomplete + incomplete,
+    files: prev.files + entry._count.files,
+    legacyFiles: prev.legacyFiles + legacyFiles,
   });
+}
 
-  const ezinsureLogged =
-    enabled.some((m) => m.key === "ezinsure_agents_applied")
-      ? await countLoggedApplicants({
-          partnerKey: PARTNER_EZINSURE,
-          loggedByUserId: coaUserId,
-          month: period,
-        })
-      : 0;
-  const ezinsureVerified =
-    enabled.some((m) => m.key === "ezinsure_agents_applied")
-      ? await countVerifiedApplicants({
-          partnerKey: PARTNER_EZINSURE,
-          loggedByUserId: coaUserId,
-          month: period,
-        })
-      : 0;
-
+function computeProgressRows(
+  enabled: Awaited<ReturnType<typeof listMetrics>>,
+  totalsByMetric: Map<string, MetricTotals>,
+  extras: {
+    iremboCount: number;
+    ezinsureLogged: number;
+    ezinsureVerified: number;
+  },
+) {
   return enabled.map((metric) => {
-    const totals = totalsByMetric.get(metric.id) ?? {
-      clients: 0,
-      complete: 0,
-      incomplete: 0,
-      files: 0,
-      legacyFiles: 0,
-    };
+    const totals = totalsByMetric.get(metric.id) ?? emptyMetricTotals();
     let actual = 0;
     let verified: number | null = null;
     let incomplete: number | null = null;
     if (metric.evidenceType === "auto_irembo") {
-      actual = iremboCount;
+      actual = extras.iremboCount;
     } else if (metric.key === "ezinsure_agents_applied") {
-      actual = ezinsureLogged;
-      verified = ezinsureVerified;
+      actual = extras.ezinsureLogged;
+      verified = extras.ezinsureVerified;
     } else if (metric.key === "bk_accounts") {
       // Primary progress = completed accounts only; incomplete tracked separately.
       actual = totals.complete;
@@ -249,6 +224,57 @@ async function progressForCoa(
           : 0,
       met: actual >= metric.monthlyTarget,
     };
+  });
+}
+
+async function progressForCoa(
+  coaUserId: string,
+  period: string,
+  metrics: Awaited<ReturnType<typeof listMetrics>>,
+) {
+  const enabled = metrics.filter((m) => m.enabled);
+  const entries = await prisma.coaPerformanceEntry.findMany({
+    where: { coaUserId, month: period },
+    include: {
+      clientRows: { select: { completionStatus: true } },
+      _count: { select: { clientRows: true, files: true } },
+    },
+  });
+
+  const totalsByMetric = new Map<string, MetricTotals>();
+  for (const entry of entries) {
+    accumulateEntryTotals(totalsByMetric, entry);
+  }
+
+  const { start, end } = monthBounds(period);
+  const needsEzinsure = enabled.some((m) => m.key === "ezinsure_agents_applied");
+  const [iremboCount, ezinsureLogged, ezinsureVerified] = await Promise.all([
+    prisma.agent.count({
+      where: {
+        recruitedByUserId: coaUserId,
+        createdAt: { gte: start, lt: end },
+      },
+    }),
+    needsEzinsure
+      ? countLoggedApplicants({
+          partnerKey: PARTNER_EZINSURE,
+          loggedByUserId: coaUserId,
+          month: period,
+        })
+      : Promise.resolve(0),
+    needsEzinsure
+      ? countVerifiedApplicants({
+          partnerKey: PARTNER_EZINSURE,
+          loggedByUserId: coaUserId,
+          month: period,
+        })
+      : Promise.resolve(0),
+  ]);
+
+  return computeProgressRows(enabled, totalsByMetric, {
+    iremboCount,
+    ezinsureLogged,
+    ezinsureVerified,
   });
 }
 
@@ -302,9 +328,94 @@ export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
     orderBy: { name: "asc" },
   });
 
-  const rows = [];
-  for (const coa of coas) {
-    const progress = await progressForCoa(coa.id, period, metrics);
+  if (coas.length === 0) {
+    return {
+      month: period,
+      metrics: enabled,
+      rows: [],
+      totals: { coaCount: 0, averageOverallPercent: 0 },
+    };
+  }
+
+  const coaIds = coas.map((c) => c.id);
+  const { start, end } = monthBounds(period);
+  const needsEzinsure = enabled.some((m) => m.key === "ezinsure_agents_applied");
+  const needsIrembo = enabled.some((m) => m.evidenceType === "auto_irembo");
+
+  // Fixed query budget (not O(COAs)): entries + optional groupBys in parallel.
+  const [entries, iremboGroups, applicantGroups] = await Promise.all([
+    prisma.coaPerformanceEntry.findMany({
+      where: { month: period, coaUserId: { in: coaIds } },
+      select: {
+        coaUserId: true,
+        metricId: true,
+        clientRows: { select: { completionStatus: true } },
+        _count: { select: { clientRows: true, files: true } },
+      },
+    }),
+    needsIrembo
+      ? prisma.agent.groupBy({
+          by: ["recruitedByUserId"],
+          where: {
+            recruitedByUserId: { in: coaIds },
+            createdAt: { gte: start, lt: end },
+          },
+          _count: { _all: true },
+        })
+      : Promise.resolve([]),
+    needsEzinsure
+      ? prisma.partnerApplicant.groupBy({
+          by: ["loggedByUserId", "verificationStatus"],
+          where: {
+            partnerKey: PARTNER_EZINSURE,
+            month: period,
+            loggedByUserId: { in: coaIds },
+          },
+          _count: { _all: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const totalsByCoa = new Map<string, Map<string, MetricTotals>>();
+  for (const entry of entries) {
+    let map = totalsByCoa.get(entry.coaUserId);
+    if (!map) {
+      map = new Map();
+      totalsByCoa.set(entry.coaUserId, map);
+    }
+    accumulateEntryTotals(map, entry);
+  }
+
+  const iremboByCoa = new Map<string, number>();
+  for (const row of iremboGroups) {
+    if (row.recruitedByUserId) {
+      iremboByCoa.set(row.recruitedByUserId, row._count._all);
+    }
+  }
+
+  const ezinsureLoggedByCoa = new Map<string, number>();
+  const ezinsureVerifiedByCoa = new Map<string, number>();
+  for (const row of applicantGroups) {
+    const logged = ezinsureLoggedByCoa.get(row.loggedByUserId) ?? 0;
+    ezinsureLoggedByCoa.set(row.loggedByUserId, logged + row._count._all);
+    if (row.verificationStatus === "verified") {
+      ezinsureVerifiedByCoa.set(
+        row.loggedByUserId,
+        (ezinsureVerifiedByCoa.get(row.loggedByUserId) ?? 0) + row._count._all,
+      );
+    }
+  }
+
+  const rows = coas.map((coa) => {
+    const progress = computeProgressRows(
+      enabled,
+      totalsByCoa.get(coa.id) ?? new Map(),
+      {
+        iremboCount: iremboByCoa.get(coa.id) ?? 0,
+        ezinsureLogged: ezinsureLoggedByCoa.get(coa.id) ?? 0,
+        ezinsureVerified: ezinsureVerifiedByCoa.get(coa.id) ?? 0,
+      },
+    );
     const metricsMet = progress.filter((p) => p.met).length;
     const overallPercent =
       progress.length === 0
@@ -312,7 +423,7 @@ export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
         : Math.round(
             progress.reduce((sum, p) => sum + p.percent, 0) / progress.length,
           );
-    rows.push({
+    return {
       coa: {
         id: coa.id,
         name: coa.name,
@@ -324,8 +435,8 @@ export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
       metricsMet,
       metricsTotal: progress.length,
       overallPercent,
-    });
-  }
+    };
+  });
 
   return {
     month: period,
@@ -361,12 +472,6 @@ export function adminReportToCsv(
     ),
   ].join(",");
 
-  const escape = (value: string | number | undefined) => {
-    const raw = value == null ? "" : String(value);
-    if (/[",\n]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
-    return raw;
-  };
-
   const lines = report.rows.map((row) => {
     const byKey = new Map(row.progress.map((p) => [p.metric.key, p]));
     const metricCols = metricKeys.flatMap((key) => {
@@ -377,9 +482,9 @@ export function adminReportToCsv(
       return [p?.actual ?? 0, p?.target ?? 0];
     });
     return [
-      escape(row.coa.name),
-      escape(row.coa.email),
-      escape(row.coa.workingDistrict),
+      csvEscape(row.coa.name),
+      csvEscape(row.coa.email),
+      csvEscape(row.coa.workingDistrict),
       row.metricsMet,
       row.metricsTotal,
       row.overallPercent,
@@ -1527,12 +1632,6 @@ export function adminEvidenceToCsv(
     "contractKeys",
   ].join(",");
 
-  const escape = (value: string | number | undefined) => {
-    const raw = value == null ? "" : String(value);
-    if (/[",\n]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
-    return raw;
-  };
-
   const lines = rows.map((row) => {
     const fourGServiceNumber =
       row.data &&
@@ -1540,23 +1639,24 @@ export function adminEvidenceToCsv(
         ? row.data.fourGServiceNumber
         : undefined;
     return [
-      escape(row.fullName),
-      escape(row.phone),
-      escape(fourGServiceNumber),
-      escape(row.email),
-      escape(row.nidNumber),
-      escape(row.accountRef),
-      escape(row.simNumber),
-      escape(row.completionStatus),
-      escape(row.metricLabel),
-      escape(row.variantKey),
-      escape(row.coa.name),
-      escape(row.coa.email),
-      escape(row.coa.workingDistrict),
-      escape(row.district),
-      escape(row.month),
-      escape(row.createdAt),
-      escape(row.contractStorageKeys.join("|")),
+      csvEscape(row.fullName),
+      csvEscapeId(row.phone),
+      csvEscapeId(fourGServiceNumber),
+      csvEscape(row.email),
+      // Force text so Excel does not round 16-digit NIDs (trailing 0).
+      csvEscapeId(row.nidNumber),
+      csvEscapeId(row.accountRef),
+      csvEscapeId(row.simNumber),
+      csvEscape(row.completionStatus),
+      csvEscape(row.metricLabel),
+      csvEscape(row.variantKey),
+      csvEscape(row.coa.name),
+      csvEscape(row.coa.email),
+      csvEscape(row.coa.workingDistrict),
+      csvEscape(row.district),
+      csvEscape(row.month),
+      csvEscape(row.createdAt),
+      csvEscape(row.contractStorageKeys.join("|")),
     ].join(",");
   });
 

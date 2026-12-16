@@ -4,6 +4,7 @@ import { requireRoles, requireWrite } from "../../middleware/rbac.js";
 import {
   assignTc,
   create,
+  exportCsv,
   getById,
   getFilters,
   list,
@@ -20,6 +21,8 @@ const AGENT_READERS = [
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
 ] as const;
 
+const AGENT_EXPORTERS = ["ADMIN", "OPERATIONS_MANAGER"] as const;
+
 const AGENT_WRITERS = [
   "ADMIN",
   "TERRITORY_COORDINATOR",
@@ -33,6 +36,11 @@ export const agentsRouter = Router();
 agentsRouter.use(authenticate);
 
 agentsRouter.get("/filters", requireRoles(...AGENT_READERS), getFilters);
+agentsRouter.get(
+  "/export.csv",
+  requireRoles(...AGENT_EXPORTERS),
+  exportCsv,
+);
 agentsRouter.get("/", requireRoles(...AGENT_READERS), list);
 agentsRouter.get("/:id", requireRoles(...AGENT_READERS), getById);
 
