@@ -9,7 +9,7 @@ import {
 } from "../../lib/email-templates.js";
 import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
-import { isHoStaff } from "../../lib/roles.js";
+import { isHoStaff, isIremboPartner } from "../../lib/roles.js";
 import type { AuthUser } from "../../types/express.js";
 import { getAdminMonthReport } from "../coa-performance/coa-performance.service.js";
 import {
@@ -283,8 +283,10 @@ const ROLE_LABELS: Record<string, string> = {
   AGENT: "Agent",
 };
 
-function assertHo(actor: AuthUser) {
-  if (!isHoStaff(actor.role)) throw errors.forbidden();
+function assertBroadcastAccess(actor: AuthUser) {
+  if (!isHoStaff(actor.role) && !isIremboPartner(actor.role)) {
+    throw errors.forbidden();
+  }
 }
 
 function dashboardUrl() {
@@ -476,7 +478,7 @@ export async function resolveAudience(
   input: ResolveAudienceInput,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const recipients = await resolveRecipients(
     actor,
     periodFromInput(input),
@@ -498,7 +500,7 @@ export async function previewBroadcast(
   input: PreviewBroadcastInput,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const filter: AudienceFilterInput = input.audienceFilter ?? {
     preset: "active_coas",
   };
@@ -545,7 +547,7 @@ export async function createBroadcast(
   input: CreateBroadcastInput,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const period = periodFromInput(input);
   const recipients = await resolveRecipients(
     actor,
@@ -618,7 +620,7 @@ export async function listBroadcasts(
   query: ListBroadcastsQuery,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const [total, rows] = await Promise.all([
     prisma.broadcastCampaign.count(),
     prisma.broadcastCampaign.findMany({
@@ -642,7 +644,7 @@ export async function listBroadcasts(
 }
 
 export async function getBroadcast(id: string, actor: AuthUser) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const row = await prisma.broadcastCampaign.findUnique({
     where: { id },
     include: {
@@ -690,7 +692,7 @@ export async function listDeliveries(
   query: ListDeliveriesQuery,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const campaign = await prisma.broadcastCampaign.findUnique({
     where: { id: campaignId },
     select: { id: true },
@@ -735,7 +737,7 @@ export async function exportDeliveriesCsv(
   campaignId: string,
   actor: AuthUser,
 ): Promise<{ filename: string; csv: string }> {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const campaign = await prisma.broadcastCampaign.findUnique({
     where: { id: campaignId },
     select: { id: true, subject: true },
@@ -910,7 +912,7 @@ export async function processCampaign(campaignId: string) {
 }
 
 export async function listSelectableUsers(actor: AuthUser) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const rows = await prisma.user.findMany({
     where: { status: "active" },
     select: {

@@ -235,16 +235,18 @@ export async function publishTemplate(id: string, actor: AuthUser) {
   const latest = row.versions[0];
   if (!latest) throw errors.badRequest("Template has no versions");
 
-  // Only one published template per purpose for now.
+  // Visit capture uses a single active published template; evaluations may have many.
   await prisma.$transaction(async (tx) => {
-    await tx.formTemplate.updateMany({
-      where: {
-        purpose: row.purpose,
-        status: "published",
-        id: { not: id },
-      },
-      data: { status: "archived" },
-    });
+    if (row.purpose === "visit") {
+      await tx.formTemplate.updateMany({
+        where: {
+          purpose: row.purpose,
+          status: "published",
+          id: { not: id },
+        },
+        data: { status: "archived" },
+      });
+    }
 
     if (!latest.publishedAt) {
       await tx.formTemplateVersion.update({
@@ -269,7 +271,55 @@ type TabQuestion = {
   required?: boolean;
   options?: string[];
   sortOrder?: number;
+  correctOption?: string;
 };
+
+/** Grade auto-scorable answers (MC / radio / yes_no with correctOption). */
+export function gradeAnswers(
+  tabsJson: Prisma.JsonValue,
+  answers: Record<string, unknown>,
+): { scoreCorrect: number; scoreTotal: number; percent: number } {
+  const tabs = parseTabs(tabsJson);
+  let scoreCorrect = 0;
+  let scoreTotal = 0;
+
+  for (const tab of tabs) {
+    for (const q of tab.questions ?? []) {
+      const key = q.correctOption?.trim();
+      if (!key) continue;
+      if (
+        q.type !== "single_select" &&
+        q.type !== "radio" &&
+        q.type !== "yes_no"
+      ) {
+        continue;
+      }
+      scoreTotal += 1;
+      const value = answers[q.id];
+      if (q.type === "yes_no") {
+        const expected = key.toLowerCase() === "yes";
+        if (value === expected) scoreCorrect += 1;
+        continue;
+      }
+      if (typeof value === "string" && value === key) scoreCorrect += 1;
+    }
+  }
+
+  const percent =
+    scoreTotal === 0 ? 0 : Math.round((scoreCorrect / scoreTotal) * 1000) / 10;
+  return { scoreCorrect, scoreTotal, percent };
+}
+
+/** Strip answer keys before exposing a form to agents. */
+export function stripCorrectOptions(tabsJson: Prisma.JsonValue): TabDef[] {
+  return parseTabs(tabsJson).map((tab) => ({
+    ...tab,
+    questions: (tab.questions ?? []).map((q) => {
+      const { correctOption: _omit, ...rest } = q;
+      return rest;
+    }),
+  }));
+}
 
 type TabDef = {
   id: string;
