@@ -8,6 +8,7 @@ import { errors } from "../../lib/errors.js";
 import {
   adminEvidenceQuerySchema,
   createPerformanceEntrySchema,
+  enrichLegacyEvidenceSchema,
   monthSchema,
   updateEvidenceClientSchema,
 } from "./coa-performance.schemas.js";
@@ -434,6 +435,27 @@ coaPerformanceRouter.patch(
         req.user,
       );
       res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+coaPerformanceRouter.post(
+  "/entries/:id/enrich-legacy",
+  writeLimiter,
+  requireWrite,
+  requireRoles(...ACTORS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = enrichLegacyEvidenceSchema.parse(req.body);
+      const data = await service.enrichLegacyEvidence(
+        String(req.params.id),
+        body,
+        req.user,
+      );
+      res.status(201).json({ data });
     } catch (error) {
       next(error);
     }
