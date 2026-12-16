@@ -28,6 +28,8 @@ enum UserRole {
   TERRITORY_COORDINATOR
   COMMUNITY_OPPORTUNITY_ASSOCIATE
   AGENT
+  /// Partner portal — Irembo evaluations, visit templates, movement reports.
+  IREMBO_PARTNER
 }
 
 enum UserStatus {

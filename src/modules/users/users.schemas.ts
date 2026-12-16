@@ -19,6 +19,7 @@ export const userRoleSchema = z.enum([
   "TERRITORY_COORDINATOR",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
   "AGENT",
+  "IREMBO_PARTNER",
 ]);
 
 /** Includes soft-removed legacy roles for list filters on existing rows. */
@@ -29,6 +30,7 @@ export const userRoleFilterSchema = z.enum([
   "TERRITORY_COORDINATOR",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
   "AGENT",
+  "IREMBO_PARTNER",
 ]);
 
 export const userStatusSchema = z.enum(["active", "pending", "disabled"]);

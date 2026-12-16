@@ -33,8 +33,7 @@ function canViewFullNid(
   ) {
     return true;
   }
-  // IREMBO_PARTNER added in a later migration — tolerate until enum exists.
-  if ((viewer.role as string) === "IREMBO_PARTNER") return true;
+  if (viewer.role === "IREMBO_PARTNER") return true;
   if (!agent) return false;
   if (viewer.role === "TERRITORY_COORDINATOR" && agent.tcUserId === viewer.id) {
     return true;

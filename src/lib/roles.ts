@@ -10,6 +10,7 @@ export const PRODUCT_STAFF_ROLES = [
   "OPERATIONS_MANAGER",
   "TERRITORY_COORDINATOR",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
+  "IREMBO_PARTNER",
 ] as const satisfies readonly UserRole[];
 
 /** Roles that may still exist in DB but are hidden from create/edit pickers. */
@@ -51,12 +52,17 @@ export function isCoa(role: UserRole): boolean {
   return role === "COMMUNITY_OPPORTUNITY_ASSOCIATE";
 }
 
-/** National (unscoped) readers — Admin plus Ops/MD. */
+export function isIremboPartner(role: UserRole): boolean {
+  return role === "IREMBO_PARTNER";
+}
+
+/** National (unscoped) readers — Admin plus Ops/MD/Irembo partner. */
 export function isNationalReader(role: UserRole): boolean {
   return (
     role === "ADMIN" ||
     role === "OPERATIONS_MANAGER" ||
-    role === "MD_VIEWER"
+    role === "MD_VIEWER" ||
+    role === "IREMBO_PARTNER"
   );
 }
 
@@ -67,7 +73,8 @@ export function canWrite(role: UserRole): boolean {
     role === "OPERATIONS_MANAGER" ||
     role === "TERRITORY_COORDINATOR" ||
     role === "COMMUNITY_OPPORTUNITY_ASSOCIATE" ||
-    role === "AGENT"
+    role === "AGENT" ||
+    role === "IREMBO_PARTNER"
   );
 }
 
