@@ -946,6 +946,8 @@ type SalesReportRow = {
   note?: string;
   /** stock = consumed unit; commercial_sale / legacy_evidence = pre-stock-link records */
   source: "stock" | "commercial_sale" | "legacy_evidence";
+  /** Present for legacy_evidence so the sold sheet can open the proof file. */
+  evidenceFileId?: string;
 };
 
 function matchesSearch(
@@ -1323,6 +1325,7 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
             ? `Legacy upload: ${entry.files[0].originalName} (serial was not linked to stock)`
             : "Legacy smartphone evidence without stock serial",
           source: "legacy_evidence",
+          evidenceFileId: entry.files[0]?.id,
         });
       }
     }

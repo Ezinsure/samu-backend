@@ -93,6 +93,17 @@ export type UpdateEvidenceClientInput = z.infer<
   typeof updateEvidenceClientSchema
 >;
 
+/** Attach client + stock serial to a legacy file-only smartphone entry. */
+export const enrichLegacyEvidenceSchema = z.object({
+  fullName: z.string().trim().min(2).max(200),
+  phone: z.string().trim().min(8).max(32),
+  stockUnitId: z.string().trim().min(1),
+});
+
+export type EnrichLegacyEvidenceInput = z.infer<
+  typeof enrichLegacyEvidenceSchema
+>;
+
 export const adminEvidenceQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(5000).default(25),

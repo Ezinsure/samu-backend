@@ -29,6 +29,7 @@ import {
   CLIENT_GEO_REQUIREMENTS,
   type AdminEvidenceQuery,
   type CreatePerformanceEntryInput,
+  type EnrichLegacyEvidenceInput,
   type UpdateEvidenceClientInput,
 } from "./coa-performance.schemas.js";
 import { PARTNER_EZINSURE } from "../partners/partners.schemas.js";
@@ -1474,6 +1475,109 @@ export async function updateEvidenceClient(
         ? (updated.data as Record<string, unknown>)
         : undefined,
   };
+}
+
+/**
+ * Convert a legacy file-only smartphone entry into a structured client row
+ * by attaching name/phone and consuming one on-hand smartphone from the COA.
+ */
+export async function enrichLegacyEvidence(
+  entryId: string,
+  input: EnrichLegacyEvidenceInput,
+  actor: AuthUser,
+) {
+  if (!canActAsCoa(actor.role)) throw errors.forbidden();
+
+  const entry = await prisma.coaPerformanceEntry.findUnique({
+    where: { id: entryId },
+    include: {
+      metric: { select: { key: true, label: true } },
+      clientRows: { select: { id: true }, take: 1 },
+      files: { select: { id: true }, take: 1 },
+    },
+  });
+  if (!entry) throw errors.notFound("Evidence entry not found");
+  if (entry.coaUserId !== actor.id && actor.role !== "ADMIN") {
+    throw errors.forbidden();
+  }
+  if (entry.metric.key !== "smartphone_installments") {
+    throw errors.badRequest(
+      "Only legacy smartphone evidence can be enriched this way",
+    );
+  }
+  if (entry.clientRows.length > 0) {
+    throw errors.badRequest("This entry already has client details");
+  }
+  if (entry.files.length === 0) {
+    throw errors.badRequest("No legacy file evidence found on this entry");
+  }
+
+  const holderUserId = entry.coaUserId;
+  const fullName = input.fullName.trim();
+  const phone = input.phone.trim();
+
+  const entryAfter = await prisma.$transaction(async (tx) => {
+    const unit = await tx.stockUnit.findUnique({
+      where: { id: input.stockUnitId },
+      include: { type: true },
+    });
+    if (!unit || unit.type.key !== "smartphone") {
+      throw errors.badRequest("Pick a smartphone from the COA's on-hand stock");
+    }
+    if (unit.status !== "with_holder" || unit.holderUserId !== holderUserId) {
+      throw errors.badRequest(
+        "That smartphone is not currently held by the COA who logged this evidence",
+      );
+    }
+
+    const attrs =
+      unit.attributes &&
+      typeof unit.attributes === "object" &&
+      !Array.isArray(unit.attributes)
+        ? (unit.attributes as Record<string, unknown>)
+        : {};
+
+    const row = await tx.coaEvidenceClient.create({
+      data: {
+        entryId: entry.id,
+        fullName,
+        phone,
+        stockUnitIds: [unit.id],
+        completionStatus: "complete",
+        data: {
+          smartphoneSerial: unit.serial,
+          brand: typeof attrs.brand === "string" ? attrs.brand : undefined,
+          model: typeof attrs.model === "string" ? attrs.model : undefined,
+          enrichedFromLegacyFile: true,
+        } as Prisma.InputJsonValue,
+      },
+    });
+
+    await consumeUnits(tx, {
+      unitIds: [unit.id],
+      actor,
+      refType: "coa_evidence_client",
+      refId: row.id,
+      requiredHolderId: holderUserId,
+      note: `${entry.metric.label} · legacy enrich`,
+    });
+
+    return entry.id;
+  });
+
+  const refreshed = await prisma.coaPerformanceEntry.findUniqueOrThrow({
+    where: { id: entryAfter },
+    include: {
+      metric: {
+        select: { key: true, label: true, evidenceType: true },
+      },
+      clientRows: { orderBy: { createdAt: "desc" } },
+      files: true,
+      _count: { select: { clientRows: true, files: true } },
+    },
+  });
+
+  return toPublicEntry(refreshed);
 }
 
 type AdminEvidenceListResult = {
