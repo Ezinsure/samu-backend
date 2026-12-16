@@ -277,6 +277,7 @@ const ROLE_LABELS: Record<string, string> = {
   ADMIN: "Administrator",
   OPERATIONS_MANAGER: "Operations Manager",
   MD_VIEWER: "MD Viewer",
+  IREMBO_PARTNER: "Irembo Partner",
   TERRITORY_COORDINATOR: "Territory Coordinator",
   COMMUNITY_OPPORTUNITY_ASSOCIATE: "Community Opportunity Associate",
   AGENT: "Agent",
