@@ -262,6 +262,51 @@ export async function publishTemplate(id: string, actor: AuthUser) {
   return getTemplate(id, actor);
 }
 
+type TabQuestion = {
+  id: string;
+  type: string;
+  label: string;
+  required?: boolean;
+  options?: string[];
+  sortOrder?: number;
+};
+
+type TabDef = {
+  id: string;
+  title: string;
+  sortOrder?: number;
+  questions?: TabQuestion[];
+};
+
+function parseTabs(tabsJson: Prisma.JsonValue): TabDef[] {
+  if (!Array.isArray(tabsJson)) return [];
+  return tabsJson as TabDef[];
+}
+
+/** Ensure required questions have a non-empty answer. */
+export function assertAnswersComplete(
+  tabsJson: Prisma.JsonValue,
+  answers: Record<string, unknown>,
+) {
+  const tabs = parseTabs(tabsJson);
+  for (const tab of tabs) {
+    for (const q of tab.questions ?? []) {
+      if (!q.required) continue;
+      const value = answers[q.id];
+      const empty =
+        value === undefined ||
+        value === null ||
+        value === "" ||
+        (Array.isArray(value) && value.length === 0);
+      if (empty) {
+        throw errors.badRequest(
+          `Answer required: ${q.label || q.id} (${tab.title})`,
+        );
+      }
+    }
+  }
+}
+
 export async function submitResponse(
   input: SubmitFormResponseInput,
   actor: AuthUser,
@@ -282,6 +327,8 @@ export async function submitResponse(
     throw errors.badRequest("Responses require a published template version");
   }
 
+  assertAnswersComplete(version.tabsJson, input.answers);
+
   const created = await prisma.formResponse.create({
     data: {
       templateVersionId: version.id,
@@ -299,4 +346,16 @@ export async function submitResponse(
     subjectId: created.subjectId,
     submittedAt: created.submittedAt.toISOString(),
   };
+}
+
+/** Load a published version by id (for visit capture validation). */
+export async function getPublishedVersionOrThrow(versionId: string) {
+  const version = await prisma.formTemplateVersion.findUnique({
+    where: { id: versionId },
+    include: { template: { select: { purpose: true, status: true, title: true } } },
+  });
+  if (!version || !version.publishedAt) {
+    throw errors.badRequest("Published form template version not found");
+  }
+  return version;
 }

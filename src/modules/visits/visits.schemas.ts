@@ -17,12 +17,35 @@ export const visitPurposeSchema = z.enum(VISIT_PURPOSES);
 /** Default purpose after the capture form dropped the purpose field. */
 export const DEFAULT_VISIT_PURPOSE = "Agent Visit" as const;
 
-/** Interim branding checklist (jacket / badge / tariff) until Irembo form templates ship. */
+/** Interim branding checklist (jacket / badge / tariff) when no published visit form. */
 export const visitBrandingChecklistSchema = z.object({
   jacket: z.boolean(),
   badge: z.boolean(),
   tariff: z.boolean(),
 });
+
+/** Answers against a published FormTemplateVersion (Irembo visit forms). */
+export const visitFormChecklistSchema = z.object({
+  kind: z.literal("form"),
+  templateVersionId: z.string().min(1),
+  answers: z.record(
+    z.string(),
+    z.union([
+      z.string(),
+      z.array(z.string()),
+      z.boolean(),
+      z.number(),
+      z.null(),
+    ]),
+  ),
+  /** Optional questionId → label for visit detail display. */
+  labels: z.record(z.string(), z.string().max(500)).optional(),
+});
+
+export const visitChecklistSchema = z.union([
+  visitFormChecklistSchema,
+  visitBrandingChecklistSchema,
+]);
 
 export const visitValidationSchema = z.enum(["accepted", "flagged", "rejected"]);
 
@@ -65,7 +88,7 @@ export const visitCreateSchema = z.object({
   outcome: z.string().trim().min(1).max(4000),
   challenges: z.string().trim().max(2000).optional(),
   supportNeeded: z.string().trim().max(2000).optional(),
-  checklist: visitBrandingChecklistSchema,
+  checklist: visitChecklistSchema,
   photos: z.array(visitPhotoRefSchema).min(1).max(10),
   deviceInfo: z.string().trim().max(500).optional(),
   /** Single primary service line preferred; array kept for compatibility. */
