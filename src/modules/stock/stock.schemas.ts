@@ -427,6 +427,29 @@ export const customerReturnSchema = z.object({
   note: z.string().trim().max(2000).optional(),
 });
 
+/**
+ * Replace a customer's device: outbound new unit from holder stock +
+ * inbound faulty return (existing sold unit or pre-system manual serial).
+ */
+export const replaceUnitSchema = z
+  .object({
+    newUnitId: z.string().trim().min(1),
+    oldUnitId: z.string().trim().min(1).optional(),
+    oldSerialManual: z.string().trim().min(3).max(80).optional(),
+    clientRefType: z.enum(["coa_evidence_client", "sale"]).optional(),
+    clientRefId: z.string().trim().min(1).optional(),
+    note: z.string().trim().max(2000).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (!val.oldUnitId && !val.oldSerialManual) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provide oldUnitId or oldSerialManual",
+        path: ["oldUnitId"],
+      });
+    }
+  });
+
 export const listFaultyQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -487,6 +510,7 @@ export type ListAvailableUnitsQuery = z.infer<
   typeof listAvailableUnitsQuerySchema
 >;
 export type CustomerReturnInput = z.infer<typeof customerReturnSchema>;
+export type ReplaceUnitInput = z.infer<typeof replaceUnitSchema>;
 export type CreateReturnInput = z.infer<typeof createReturnSchema>;
 export type CreateQuantityReturnInput = z.infer<
   typeof createQuantityReturnSchema

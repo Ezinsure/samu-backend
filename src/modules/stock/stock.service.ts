@@ -657,6 +657,61 @@ export async function getOverview(actor: AuthUser) {
     qtyWithHolder +
     qtyInTransit;
 
+  // Month-to-date sold: serial movements + commercial/legacy (aligned with /inventory/sold).
+  const now = new Date();
+  const monthStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0),
+  );
+  const linkedSaleIds = (
+    await prisma.stockMovement.findMany({
+      where: {
+        type: "sale",
+        createdAt: { gte: monthStart },
+        refType: "sale",
+        refId: { not: null },
+      },
+      select: { refId: true },
+    })
+  )
+    .map((m) => m.refId)
+    .filter((id): id is string => Boolean(id));
+
+  const smartphoneMetric = await prisma.coaMetric.findUnique({
+    where: { key: "smartphone_installments" },
+    select: { id: true },
+  });
+
+  const [serialSoldMtd, commercialSoldMtd, legacyEvidenceMtd] =
+    await Promise.all([
+      prisma.stockMovement.count({
+        where: {
+          createdAt: { gte: monthStart },
+          OR: [
+            { type: "sale" },
+            // Outbound replacement only (inbound return also logs replacement).
+            { type: "replacement", fromHolderId: { not: null } },
+          ],
+        },
+      }),
+      prisma.sale.count({
+        where: {
+          productCategory: "smartphone",
+          soldAt: { gte: monthStart },
+          ...(linkedSaleIds.length ? { id: { notIn: linkedSaleIds } } : {}),
+        },
+      }),
+      smartphoneMetric
+        ? prisma.coaPerformanceEntry.count({
+            where: {
+              metricId: smartphoneMetric.id,
+              createdAt: { gte: monthStart },
+              files: { some: {} },
+              clientRows: { none: {} },
+            },
+          })
+        : Promise.resolve(0),
+    ]);
+
   return {
     total,
     byStatus: {
@@ -664,12 +719,20 @@ export async function getOverview(actor: AuthUser) {
       in_transit: (byStatus.in_transit ?? 0) + qtyInTransit,
       with_holder: (byStatus.with_holder ?? 0) + qtyWithHolder,
       sold: byStatus.sold ?? 0,
+      replaced_out: byStatus.replaced_out ?? 0,
       returned_by_customer: byStatus.returned_by_customer ?? 0,
       damaged: byStatus.damaged ?? 0,
       returned_to_supplier: byStatus.returned_to_supplier ?? 0,
       written_off: byStatus.written_off ?? 0,
     },
     byType,
+    soldThisMonth: {
+      serial: serialSoldMtd,
+      commercial: commercialSoldMtd,
+      legacyEvidence: legacyEvidenceMtd,
+      nonSerialized: commercialSoldMtd + legacyEvidenceMtd,
+      total: serialSoldMtd + commercialSoldMtd + legacyEvidenceMtd,
+    },
   };
 }
 
@@ -1051,6 +1114,11 @@ export async function listUnits(query: ListUnitsQuery, actor: AuthUser) {
     Object.assign(where, mineStockWhere(actor));
   } else if (query.holderUserId) {
     where.holderUserId = query.holderUserId;
+    // Holder drill-down without an explicit status = current stock only
+    // (sold units clear holderUserId going forward; legacy sold rows may linger).
+    if (!query.status) {
+      where.status = { in: ["with_holder", "in_transit"] };
+    }
   }
   if (query.intakeBatchId) {
     where.intakeBatchId = query.intakeBatchId;

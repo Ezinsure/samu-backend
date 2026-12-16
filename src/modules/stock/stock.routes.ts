@@ -15,6 +15,7 @@ import {
   addAttributeOptionSchema,
   createStockTypeSchema,
   customerReturnSchema,
+  replaceUnitSchema,
   declineTransferSchema,
   disposeFaultySchema,
   exportQuerySchema,
@@ -373,6 +374,22 @@ stockRouter.post(
         meta(req),
       );
       res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+stockRouter.post(
+  "/units/replace",
+  requireWrite,
+  writeLimiter,
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = replaceUnitSchema.parse(req.body);
+      const data = await salesStock.replaceUnit(body, req.user, meta(req));
+      res.status(201).json({ data });
     } catch (error) {
       next(error);
     }
