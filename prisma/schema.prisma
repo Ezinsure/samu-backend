@@ -247,6 +247,8 @@ enum StockUnitStatus {
   in_transit
   with_holder
   sold
+  /// Outbound path for a device replaced at a customer (linked via replacementId).
+  replaced_out
   returned_by_customer
   damaged
   returned_to_supplier
@@ -271,6 +273,7 @@ enum StockMovementType {
   accept
   decline
   sale
+  replacement
   customer_return
   return_to_office
   confirm_return
@@ -1355,10 +1358,12 @@ model StockUnit {
   typeId       String          @map("type_id")
   serial       String
   status       StockUnitStatus @default(in_warehouse)
-  /// Null while in warehouse / written off.
+  /// Null while in warehouse / written off / sold.
   holderUserId String?         @map("holder_user_id")
   /// Intake shipment this serial arrived with (null for legacy units).
   intakeBatchId String?        @map("intake_batch_id")
+  /// Shared id linking new outbound unit + old/faulty inbound unit for a replacement.
+  replacementId String?        @map("replacement_id")
   attributes   Json?
   condition    String?
   notes        String?
@@ -1377,6 +1382,7 @@ model StockUnit {
   @@index([holderUserId])
   @@index([serial])
   @@index([intakeBatchId])
+  @@index([replacementId])
   @@map("stock_units")
 }
 

@@ -29,6 +29,7 @@ const STATUS_LABEL: Record<StockUnitStatus, string> = {
   in_transit: "In transit",
   with_holder: "With field holders",
   sold: "With clients",
+  replaced_out: "Replaced out",
   returned_by_customer: "Returned by customer",
   damaged: "Faulty / damaged",
   returned_to_supplier: "Returned to supplier",
