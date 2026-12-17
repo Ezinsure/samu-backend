@@ -60,6 +60,8 @@ export type PublicVisit = {
   confirmationStatus: Visit["confirmationStatus"];
   photoCount: number;
   challenges?: string;
+  /** Agent confirm/dispute lines extracted from challenges. */
+  agentNotes?: string[];
   supportNeeded?: string;
   flaggedReason?: string;
   checklist?: unknown;
@@ -144,6 +146,7 @@ function toPublicVisit(
     confirmationStatus: visit.confirmationStatus,
     photoCount: photos?.length ?? 0,
     challenges: visit.challenges ?? undefined,
+    agentNotes: splitVisitChallengeNotes(visit.challenges).agentNotes,
     supportNeeded: visit.supportNeeded ?? undefined,
     flaggedReason: isIrembo ? undefined : (visit.flaggedReason ?? undefined),
     checklist: visit.checklistJson ?? undefined,
@@ -721,21 +724,48 @@ function assertAwaitingConfirmation(status: Visit["confirmationStatus"]) {
   }
 }
 
-/** Pure helper — unit-tested. Appends dispute notes without wiping TC notes. */
+/** Pure helper — unit-tested. Appends agent confirm/dispute notes without wiping TC notes. */
 export function disputeNotePatch(
   existingChallenges: string | null,
   note: string | undefined,
   decision: "confirmed" | "disputed",
 ): { challenges?: string } {
-  if (decision !== "disputed" || !note?.trim()) return {};
+  if (!note?.trim()) return {};
   const trimmed = note.trim();
-  const prefix = "Agent dispute:";
+  const prefix =
+    decision === "disputed" ? "Agent dispute:" : "Agent comment:";
   if (!existingChallenges?.trim()) {
     return { challenges: `${prefix} ${trimmed}` };
   }
-  if (existingChallenges.includes(trimmed)) return {};
+  if (existingChallenges.includes(`${prefix} ${trimmed}`)) return {};
   return {
     challenges: `${existingChallenges.trim()}\n${prefix} ${trimmed}`,
+  };
+}
+
+/** Split TC challenges vs agent confirm/dispute text for staff UIs. */
+export function splitVisitChallengeNotes(challenges: string | null | undefined): {
+  agentNotes: string[];
+  staffChallenges: string;
+} {
+  if (!challenges?.trim()) return { agentNotes: [], staffChallenges: "" };
+  const agentNotes: string[] = [];
+  const staffLines: string[] = [];
+  for (const line of challenges.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (
+      trimmed.startsWith("Agent dispute:") ||
+      trimmed.startsWith("Agent comment:")
+    ) {
+      agentNotes.push(trimmed);
+    } else {
+      staffLines.push(trimmed);
+    }
+  }
+  return {
+    agentNotes,
+    staffChallenges: staffLines.join("\n"),
   };
 }
 
