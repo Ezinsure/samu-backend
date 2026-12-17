@@ -1,13 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { env } from "../../config/env.js";
 import { csvEscape } from "../../lib/csv.js";
 import { writeAuditLog } from "../../lib/audit.js";
+import { brandedTextEmail } from "../../lib/email-templates.js";
 import { errors } from "../../lib/errors.js";
+import { logger } from "../../lib/logger.js";
+import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_ATTENDANCES_PER_TC_PER_MONTH = 4;
 
 export const attendanceUploadSchema = z.object({
   title: z.string().trim().max(200).optional(),
@@ -18,6 +23,8 @@ export const attendanceUploadSchema = z.object({
 export const createSessionSchema = z.object({
   title: z.string().trim().min(2).max(200),
   sessionDate: z.string().regex(YMD),
+  /** Email the TC's (or all) agents with the attendance link. Default true. */
+  emailAgents: z.boolean().default(true),
 });
 
 export const listSessionsQuerySchema = z.object({
@@ -114,6 +121,98 @@ function toPublicSession(session: SessionRow, actor: AuthUser) {
   };
 }
 
+async function emailAgentsAboutSession(opts: {
+  actor: AuthUser;
+  session: {
+    id: string;
+    title: string | null;
+    sessionDate: Date;
+    attendanceToken: string | null;
+  };
+}) {
+  if (!opts.session.attendanceToken) return 0;
+
+  const agents = await prisma.agent.findMany({
+    where: {
+      status: "Certified",
+      email: { not: null },
+      ...(opts.actor.role === "TERRITORY_COORDINATOR"
+        ? { tcUserId: opts.actor.id }
+        : {}),
+    },
+    select: { email: true, name: true },
+    take: 2000,
+  });
+
+  const unique = new Map<string, string>();
+  for (const agent of agents) {
+    const email = agent.email?.trim().toLowerCase();
+    if (!email) continue;
+    if (!unique.has(email)) unique.set(email, agent.name);
+  }
+  if (unique.size === 0) return 0;
+
+  const attendUrl = `${env.FRONTEND_ORIGIN.replace(/\/$/, "")}/training/attend/${opts.session.attendanceToken}`;
+  const dateLabel = ymd(opts.session.sessionDate);
+  const title = opts.session.title?.trim() || "Training session";
+
+  await Promise.allSettled(
+    [...unique.entries()].map(async ([email, name]) => {
+      await sendMail(
+        brandedTextEmail({
+          to: email,
+          subject: `Training invitation: ${title} (${dateLabel})`,
+          bodyText: [
+            `Hi ${name},`,
+            ``,
+            `${opts.actor.name} scheduled a training session in SAMU.`,
+            ``,
+            `Title: ${title}`,
+            `Date: ${dateLabel}`,
+            ``,
+            `Mark your attendance (sign in if asked):`,
+            attendUrl,
+          ].join("\n"),
+          eyebrow: "Training",
+          headerTitle: "You're invited",
+        }),
+      );
+    }),
+  );
+  logger.info(
+    { sessionId: opts.session.id, recipients: unique.size },
+    "Queued training invite emails",
+  );
+  return unique.size;
+}
+
+/**
+ * Count completed check-ins for this agent in sessions owned by the same TC
+ * (session creator) within the given UTC calendar month (YYYY-MM).
+ */
+async function countMonthlyAttendancesForTc(
+  agentId: string,
+  tcUserId: string,
+  monthKey: string,
+) {
+  const [yRaw, mRaw] = monthKey.split("-");
+  const y = Number(yRaw);
+  const m = Number(mRaw);
+  if (!y || !m) return 0;
+  const start = new Date(Date.UTC(y, m - 1, 1));
+  const end = new Date(Date.UTC(y, m, 1));
+  return prisma.trainingAttendance.count({
+    where: {
+      agentId,
+      attended: true,
+      session: {
+        uploadedByUserId: tcUserId,
+        sessionDate: { gte: start, lt: end },
+      },
+    },
+  });
+}
+
 export async function createSession(
   input: z.infer<typeof createSessionSchema>,
   actor: AuthUser,
@@ -139,6 +238,12 @@ export async function createSession(
     objectId: session.id,
     summary: `${input.title} (${input.sessionDate})`,
   });
+
+  if (input.emailAgents !== false) {
+    void emailAgentsAboutSession({ actor, session }).catch((err) => {
+      logger.warn({ err, sessionId: session.id }, "Training invite emails failed");
+    });
+  }
 
   return toPublicSession(session, actor);
 }
@@ -211,17 +316,31 @@ export async function getSessionByToken(token: string, actor: AuthUser) {
   if (!session) throw errors.notFound("Attendance link not found");
 
   let alreadyCheckedIn = false;
+  let monthlyCapReached = false;
+  let monthlyAttendanceCount: number | undefined;
   if (actor.role === "AGENT" && actor.agentId) {
     const existing = await prisma.trainingAttendance.findFirst({
       where: { sessionId: session.id, agentId: actor.agentId },
     });
     alreadyCheckedIn = Boolean(existing);
+    const monthKey = ymd(session.sessionDate).slice(0, 7);
+    monthlyAttendanceCount = await countMonthlyAttendancesForTc(
+      actor.agentId,
+      session.uploadedByUserId,
+      monthKey,
+    );
+    monthlyCapReached =
+      !alreadyCheckedIn &&
+      monthlyAttendanceCount >= MAX_ATTENDANCES_PER_TC_PER_MONTH;
   }
 
   return {
     ...toPublicSession(session, actor),
     attendanceCount: session._count.attendance,
     alreadyCheckedIn,
+    monthlyAttendanceCount,
+    monthlyCap: MAX_ATTENDANCES_PER_TC_PER_MONTH,
+    monthlyCapReached,
   };
 }
 
@@ -447,6 +566,18 @@ export async function checkInWithToken(token: string, actor: AuthUser) {
     select: { id: true, email: true, name: true, code: true },
   });
   if (!agent) throw errors.badRequest("Agent profile not linked to this account");
+
+  const monthKey = ymd(session.sessionDate).slice(0, 7);
+  const monthlyCount = await countMonthlyAttendancesForTc(
+    agent.id,
+    session.uploadedByUserId,
+    monthKey,
+  );
+  if (monthlyCount >= MAX_ATTENDANCES_PER_TC_PER_MONTH) {
+    throw errors.badRequest(
+      `You already attended ${MAX_ATTENDANCES_PER_TC_PER_MONTH} sessions from this trainer this month. Ask your TC or Admin if you need another exception.`,
+    );
+  }
 
   const email = (agent.email ?? actor.email ?? `${agent.code}@agents.local`)
     .trim()
