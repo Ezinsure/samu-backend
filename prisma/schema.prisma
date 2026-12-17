@@ -380,6 +380,7 @@ model User {
   evaluationSubmissions   EvaluationSubmission[] @relation("EvaluationSubmissionAgent")
   locationMovesRequested  AgentLocationChangeRequest[] @relation("LocationMoveRequester")
   locationMovesDecided    AgentLocationChangeRequest[] @relation("LocationMoveDecider")
+  notifications           Notification[]               @relation("NotificationRecipient")
 
   @@index([role])
   @@index([status])
@@ -1806,4 +1807,23 @@ model EvaluationSubmission {
   @@index([campaignId, percent])
   @@index([agentUserId])
   @@map("evaluation_submissions")
+}
+
+/// In-app notification for portal users (bell dropdown).
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  type      String
+  title     String
+  body      String?
+  href      String?
+  meta      Json?
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@index([userId, createdAt])
+  @@map("notifications")
 }
