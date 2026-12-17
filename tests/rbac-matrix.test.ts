@@ -137,6 +137,7 @@ describe("RBAC matrix", () => {
         "GET /location-moves/:id",
         "GET /location-moves/me",
         "GET /training/me/attendance",
+        "GET /training/me/attendance-summary",
         "GET /training/sessions/by-token/:token",
         "GET /visits/mine",
         "POST /evaluations/me/:id/submit",
