@@ -50,6 +50,13 @@ agentsRouter.get(
   exportCsv,
 );
 agentsRouter.get("/", requireRoles(...AGENT_READERS), list);
+agentsRouter.post(
+  "/portal-accounts/bulk",
+  requireWrite,
+  requireRoles("ADMIN", "OPERATIONS_MANAGER"),
+  bulkCreatePortalAccounts,
+);
+
 agentsRouter.get("/:id", requireRoles(...AGENT_READERS), getById);
 agentsRouter.get(
   "/:id/performance",
@@ -78,12 +85,6 @@ agentsRouter.post(
   review,
 );
 agentsRouter.post("/:id/assign-tc", requireWrite, requireRoles("ADMIN"), assignTc);
-agentsRouter.post(
-  "/portal-accounts/bulk",
-  requireWrite,
-  requireRoles("ADMIN", "OPERATIONS_MANAGER"),
-  bulkCreatePortalAccounts,
-);
 agentsRouter.post(
   "/:id/portal-account",
   requireWrite,
