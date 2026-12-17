@@ -92,6 +92,10 @@ describe("RBAC matrix", () => {
         "GET /location-moves/:id",
         "GET /location-moves/report",
         "GET /location-moves/report.csv",
+        "GET /training/attendance/gaps",
+        "GET /training/sessions",
+        "GET /training/sessions/:id",
+        "GET /training/sessions/:id/attendance.csv",
         "GET /visits",
         "GET /visits/:id",
         "GET /visits/filters",
@@ -110,6 +114,15 @@ describe("RBAC matrix", () => {
         "POST /form-templates/responses",
       ]
     `);
+  });
+
+  it("read-only roles never reach training management routes", () => {
+    for (const role of ["IREMBO_PARTNER", "OPERATIONS_MANAGER", "MD_VIEWER"]) {
+      const writes = reachable(role).filter(
+        (r) => r.includes("/training") && !r.startsWith("GET "),
+      );
+      expect(writes, role).toEqual([]);
+    }
   });
 
   it("AGENT can reach only self-service routes", () => {

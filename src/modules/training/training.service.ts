@@ -1,22 +1,112 @@
 import { randomBytes } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { csvEscape } from "../../lib/csv.js";
+import { writeAuditLog } from "../../lib/audit.js";
 import { errors } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
 
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
 export const attendanceUploadSchema = z.object({
   title: z.string().trim().max(200).optional(),
-  sessionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  sessionDate: z.string().regex(YMD),
   emails: z.array(z.string().email()).min(1).max(500),
 });
 
 export const createSessionSchema = z.object({
   title: z.string().trim().min(2).max(200),
-  sessionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  sessionDate: z.string().regex(YMD),
 });
+
+export const updateSessionSchema = z
+  .object({
+    title: z.string().trim().min(2).max(200).optional(),
+    sessionDate: z.string().regex(YMD).optional(),
+  })
+  .refine((v) => v.title !== undefined || v.sessionDate !== undefined, {
+    message: "Nothing to update",
+  });
+
+/** Roles that may view sessions and attendance (Irembo/Ops/MD are read-only). */
+const READER_ROLES = new Set([
+  "ADMIN",
+  "OPERATIONS_MANAGER",
+  "MD_VIEWER",
+  "TERRITORY_COORDINATOR",
+  "IREMBO_PARTNER",
+]);
+
+function assertCanRead(actor: AuthUser) {
+  if (!READER_ROLES.has(actor.role)) throw errors.forbidden();
+}
+
+/** Admin manages every session; a TC manages the sessions they created. */
+function canManageSession(
+  actor: AuthUser,
+  session: { uploadedByUserId: string },
+): boolean {
+  if (actor.role === "ADMIN") return true;
+  return (
+    actor.role === "TERRITORY_COORDINATOR" &&
+    session.uploadedByUserId === actor.id
+  );
+}
+
+/** Agents a viewer is accountable for: a TC sees only their own agents. */
+function scopedAgentWhere(actor: AuthUser): Prisma.AgentWhereInput {
+  return {
+    status: { not: "Inactive" },
+    ...(actor.role === "TERRITORY_COORDINATOR" ? { tcUserId: actor.id } : {}),
+  };
+}
 
 function newAttendanceToken() {
   return randomBytes(24).toString("base64url");
+}
+
+function ymd(date: Date) {
+  return date.toISOString().slice(0, 10);
+}
+
+async function loadSessionOrThrow(id: string) {
+  const session = await prisma.trainingSession.findUnique({
+    where: { id },
+    include: { uploadedBy: { select: { name: true } } },
+  });
+  if (!session) throw errors.notFound("Training session not found");
+  return session;
+}
+
+type SessionRow = {
+  id: string;
+  title: string | null;
+  sessionDate: Date;
+  attendanceToken: string | null;
+  attendanceOpen: boolean;
+  uploadedByUserId: string;
+  createdAt: Date;
+  uploadedBy?: { name: string };
+};
+
+/**
+ * The check-in token is a credential: only people who can manage the session
+ * receive it, so read-only roles can never hand out a working link.
+ */
+function toPublicSession(session: SessionRow, actor: AuthUser) {
+  const canManage = canManageSession(actor, session);
+  return {
+    id: session.id,
+    title: session.title,
+    sessionDate: ymd(session.sessionDate),
+    attendanceToken: canManage ? session.attendanceToken : null,
+    attendanceOpen: session.attendanceOpen,
+    uploadedByUserId: session.uploadedByUserId,
+    createdByName: session.uploadedBy?.name,
+    createdAt: session.createdAt.toISOString(),
+    canManage,
+  };
 }
 
 export async function createSession(
@@ -37,34 +127,68 @@ export async function createSession(
     },
   });
 
-  return toPublicSession(session);
-}
-
-export async function listSessions(actor: AuthUser) {
-  if (
-    actor.role !== "ADMIN" &&
-    actor.role !== "TERRITORY_COORDINATOR" &&
-    actor.role !== "OPERATIONS_MANAGER"
-  ) {
-    throw errors.forbidden();
-  }
-
-  const rows = await prisma.trainingSession.findMany({
-    orderBy: { sessionDate: "desc" },
-    take: 100,
-    include: { _count: { select: { attendance: true } } },
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "training.session_created",
+    objectType: "TrainingSession",
+    objectId: session.id,
+    summary: `${input.title} (${input.sessionDate})`,
   });
 
-  return rows.map((row) => ({
-    ...toPublicSession(row),
-    attendanceCount: row._count.attendance,
-  }));
+  return toPublicSession(session, actor);
+}
+
+/**
+ * All sessions with attendance stats. Rates are computed against the agents
+ * the viewer is accountable for (a TC's own agents; everyone for others).
+ */
+export async function listSessions(actor: AuthUser) {
+  assertCanRead(actor);
+
+  const agentScope = scopedAgentWhere(actor);
+  const [rows, expectedAgents, attendedByAgents] = await Promise.all([
+    prisma.trainingSession.findMany({
+      orderBy: { sessionDate: "desc" },
+      take: 200,
+      include: {
+        uploadedBy: { select: { name: true } },
+        _count: { select: { attendance: true } },
+      },
+    }),
+    prisma.agent.count({ where: agentScope }),
+    prisma.trainingAttendance.groupBy({
+      by: ["sessionId"],
+      where: { attended: true, agent: agentScope },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const attendedMap = new Map(
+    attendedByAgents.map((g) => [g.sessionId, g._count._all]),
+  );
+
+  return rows.map((row) => {
+    const attendedAgents = attendedMap.get(row.id) ?? 0;
+    return {
+      ...toPublicSession(row, actor),
+      attendanceCount: row._count.attendance,
+      attendedAgents,
+      expectedAgents,
+      attendanceRate:
+        expectedAgents === 0
+          ? null
+          : Math.round((attendedAgents / expectedAgents) * 1000) / 10,
+    };
+  });
 }
 
 export async function getSessionByToken(token: string, actor: AuthUser) {
   const session = await prisma.trainingSession.findUnique({
     where: { attendanceToken: token },
-    include: { _count: { select: { attendance: true } } },
+    include: {
+      uploadedBy: { select: { name: true } },
+      _count: { select: { attendance: true } },
+    },
   });
   if (!session) throw errors.notFound("Attendance link not found");
 
@@ -77,21 +201,190 @@ export async function getSessionByToken(token: string, actor: AuthUser) {
   }
 
   return {
-    ...toPublicSession(session),
+    ...toPublicSession(session, actor),
     attendanceCount: session._count.attendance,
     alreadyCheckedIn,
   };
 }
 
-export async function rotateAttendanceToken(sessionId: string, actor: AuthUser) {
-  if (actor.role !== "ADMIN" && actor.role !== "TERRITORY_COORDINATOR") {
-    throw errors.forbidden();
+/** Attended + missing agents for one session, scoped to the viewer. */
+async function buildAttendanceReport(
+  session: { id: string },
+  actor: AuthUser,
+) {
+  const agentScope = scopedAgentWhere(actor);
+  const [records, network] = await Promise.all([
+    prisma.trainingAttendance.findMany({
+      where: { sessionId: session.id, attended: true },
+      include: {
+        agent: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            phone: true,
+            status: true,
+            tcUserId: true,
+            tcUser: { select: { name: true } },
+          },
+        },
+      },
+      orderBy: [{ checkedInAt: "asc" }, { email: "asc" }],
+    }),
+    prisma.agent.findMany({
+      where: agentScope,
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        email: true,
+        phone: true,
+        status: true,
+        tcUser: { select: { name: true } },
+      },
+      orderBy: { name: "asc" },
+    }),
+  ]);
+
+  const isTc = actor.role === "TERRITORY_COORDINATOR";
+  // TCs only see their own agents; unmatched emails belong to national views.
+  const visible = records.filter((r) =>
+    isTc ? r.agent?.tcUserId === actor.id : true,
+  );
+
+  const attendedIds = new Set(
+    visible.map((r) => r.agentId).filter(Boolean) as string[],
+  );
+
+  const attended = visible
+    .filter((r) => r.agent)
+    .map((r) => ({
+      attendanceId: r.id,
+      agentId: r.agent!.id,
+      code: r.agent!.code,
+      name: r.agent!.name,
+      email: r.email,
+      status: r.agent!.status,
+      tcName: r.agent!.tcUser?.name,
+      checkedInAt: r.checkedInAt?.toISOString(),
+      followUpNote: r.followUpNote ?? undefined,
+    }));
+
+  const unmatchedEmails = visible.filter((r) => !r.agent).map((r) => r.email);
+
+  const missing = network
+    .filter((a) => !attendedIds.has(a.id))
+    .map((a) => ({
+      agentId: a.id,
+      code: a.code,
+      name: a.name,
+      email: a.email ?? undefined,
+      phone: a.phone,
+      status: a.status,
+      tcName: a.tcUser?.name,
+    }));
+
+  const expected = network.length;
+  return {
+    attended,
+    missing,
+    unmatchedEmails,
+    stats: {
+      attendedAgents: attended.length,
+      expectedAgents: expected,
+      attendanceRate:
+        expected === 0
+          ? null
+          : Math.round((attended.length / expected) * 1000) / 10,
+    },
+  };
+}
+
+/** One session with its full attendee and no-show lists. */
+export async function getSessionDetail(id: string, actor: AuthUser) {
+  assertCanRead(actor);
+  const session = await loadSessionOrThrow(id);
+  const report = await buildAttendanceReport(session, actor);
+  return { session: toPublicSession(session, actor), ...report };
+}
+
+export async function updateSession(
+  id: string,
+  input: z.infer<typeof updateSessionSchema>,
+  actor: AuthUser,
+) {
+  const session = await loadSessionOrThrow(id);
+  if (!canManageSession(actor, session)) throw errors.forbidden();
+
+  const updated = await prisma.trainingSession.update({
+    where: { id },
+    data: {
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.sessionDate !== undefined
+        ? { sessionDate: new Date(`${input.sessionDate}T00:00:00.000Z`) }
+        : {}),
+    },
+    include: { uploadedBy: { select: { name: true } } },
+  });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "training.session_updated",
+    objectType: "TrainingSession",
+    objectId: id,
+    summary: `${updated.title ?? "Untitled"} (${ymd(updated.sessionDate)})`,
+  });
+
+  return toPublicSession(updated, actor);
+}
+
+/**
+ * Admin can delete any session. A TC can delete their own session only while
+ * nobody has checked in, so attendance evidence is never lost by accident.
+ */
+export async function deleteSession(id: string, actor: AuthUser) {
+  const session = await loadSessionOrThrow(id);
+  if (!canManageSession(actor, session)) throw errors.forbidden();
+
+  if (actor.role !== "ADMIN") {
+    const count = await prisma.trainingAttendance.count({
+      where: { sessionId: id },
+    });
+    if (count > 0) {
+      throw errors.badRequest(
+        "This session already has attendance. Close the check-in link instead of deleting it.",
+      );
+    }
   }
+
+  await prisma.trainingSession.delete({ where: { id } });
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "training.session_deleted",
+    objectType: "TrainingSession",
+    objectId: id,
+    summary: `${session.title ?? "Untitled"} (${ymd(session.sessionDate)})`,
+  });
+  return { id };
+}
+
+export async function rotateAttendanceToken(sessionId: string, actor: AuthUser) {
+  const existing = await loadSessionOrThrow(sessionId);
+  if (!canManageSession(actor, existing)) throw errors.forbidden();
+
   const session = await prisma.trainingSession.update({
     where: { id: sessionId },
     data: { attendanceToken: newAttendanceToken(), attendanceOpen: true },
+    include: { uploadedBy: { select: { name: true } } },
   });
-  return toPublicSession(session);
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "training.link_rotated",
+    objectType: "TrainingSession",
+    objectId: sessionId,
+    summary: `New check-in link for ${session.title ?? "session"}`,
+  });
+  return toPublicSession(session, actor);
 }
 
 export async function setAttendanceOpen(
@@ -99,14 +392,22 @@ export async function setAttendanceOpen(
   open: boolean,
   actor: AuthUser,
 ) {
-  if (actor.role !== "ADMIN" && actor.role !== "TERRITORY_COORDINATOR") {
-    throw errors.forbidden();
-  }
+  const existing = await loadSessionOrThrow(sessionId);
+  if (!canManageSession(actor, existing)) throw errors.forbidden();
+
   const session = await prisma.trainingSession.update({
     where: { id: sessionId },
     data: { attendanceOpen: open },
+    include: { uploadedBy: { select: { name: true } } },
   });
-  return toPublicSession(session);
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: open ? "training.link_opened" : "training.link_closed",
+    objectType: "TrainingSession",
+    objectId: sessionId,
+    summary: `${session.title ?? "Session"} check-in ${open ? "opened" : "closed"}`,
+  });
+  return toPublicSession(session, actor);
 }
 
 /** Logged-in agent one-click check-in via attendance token. */
@@ -147,12 +448,19 @@ export async function checkInWithToken(token: string, actor: AuthUser) {
       id: row.id,
       sessionId: session.id,
       sessionTitle: session.title,
-      sessionDate: session.sessionDate.toISOString().slice(0, 10),
+      sessionDate: ymd(session.sessionDate),
       agentName: agent.name,
       checkedInAt: row.checkedInAt?.toISOString(),
     };
-  } catch {
-    throw errors.conflict("You already checked in for this session");
+  } catch (error) {
+    // Only the (session, agent) unique constraint means "already checked in".
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      throw errors.conflict("You already checked in for this session");
+    }
+    throw error;
   }
 }
 
@@ -174,7 +482,7 @@ export async function listMyAttendance(actor: AuthUser) {
     id: row.id,
     sessionId: row.session.id,
     title: row.session.title,
-    sessionDate: row.session.sessionDate.toISOString().slice(0, 10),
+    sessionDate: ymd(row.session.sessionDate),
     checkedInAt: row.checkedInAt?.toISOString(),
     followUpNote: row.followUpNote ?? undefined,
   }));
@@ -241,6 +549,14 @@ export async function uploadAttendance(
     include: { attendance: true },
   });
 
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "training.attendance_uploaded",
+    objectType: "TrainingSession",
+    objectId: session.id,
+    summary: `${input.title ?? "Untitled"} (${input.sessionDate}): ${normalized.length} emails`,
+  });
+
   return {
     id: session.id,
     title: session.title,
@@ -254,52 +570,100 @@ export async function uploadAttendance(
   };
 }
 
+/** Attendance gaps for one session (latest session when no id is given). */
 export async function attendanceGaps(actor: AuthUser, sessionId?: string) {
+  assertCanRead(actor);
   const session = sessionId
     ? await prisma.trainingSession.findUnique({ where: { id: sessionId } })
     : await prisma.trainingSession.findFirst({ orderBy: { sessionDate: "desc" } });
 
   if (!session) return { session: null, attended: [], missing: [] };
 
-  const attendance = await prisma.trainingAttendance.findMany({
-    where: { sessionId: session.id, attended: true, agentId: { not: null } },
-    select: { agentId: true, email: true, followUpNote: true },
-  });
-  const attendedIds = new Set(
-    attendance.map((a) => a.agentId).filter(Boolean) as string[],
-  );
-
-  const networkWhere =
-    actor.role === "TERRITORY_COORDINATOR"
-      ? { tcUserId: actor.id }
-      : {};
-
-  const network = await prisma.agent.findMany({
-    where: {
-      ...networkWhere,
-      status: { not: "Inactive" },
-    },
-    select: {
-      id: true,
-      code: true,
-      name: true,
-      email: true,
-      status: true,
-      tcUserId: true,
-    },
-    orderBy: { name: "asc" },
-  });
-
+  const report = await buildAttendanceReport(session, actor);
   return {
     session: {
       id: session.id,
       title: session.title,
-      sessionDate: session.sessionDate.toISOString().slice(0, 10),
-      attendanceToken: session.attendanceToken,
+      sessionDate: ymd(session.sessionDate),
+      attendanceToken: canManageSession(actor, session)
+        ? session.attendanceToken
+        : null,
       attendanceOpen: session.attendanceOpen,
     },
-    attended: network.filter((a) => attendedIds.has(a.id)),
-    missing: network.filter((a) => !attendedIds.has(a.id)),
+    attended: report.attended.map((a) => ({
+      id: a.agentId,
+      code: a.code,
+      name: a.name,
+      email: a.email,
+      status: a.status,
+    })),
+    missing: report.missing.map((a) => ({
+      id: a.agentId,
+      code: a.code,
+      name: a.name,
+      email: a.email,
+      status: a.status,
+    })),
+  };
+}
+
+/** CSV of attended + missing agents for one session. */
+export async function exportSessionCsv(id: string, actor: AuthUser) {
+  assertCanRead(actor);
+  const session = await loadSessionOrThrow(id);
+  const report = await buildAttendanceReport(session, actor);
+
+  const header = [
+    "Agent code",
+    "Agent name",
+    "Email",
+    "Status",
+    "Territory coordinator",
+    "Attendance",
+    "Checked in at",
+    "Follow-up note",
+  ];
+  const lines = [header.map(csvEscape).join(",")];
+  for (const a of report.attended) {
+    lines.push(
+      [
+        a.code,
+        a.name,
+        a.email,
+        a.status,
+        a.tcName ?? "",
+        "Attended",
+        a.checkedInAt ?? "",
+        a.followUpNote ?? "",
+      ]
+        .map(csvEscape)
+        .join(","),
+    );
+  }
+  for (const a of report.missing) {
+    lines.push(
+      [a.code, a.name, a.email ?? "", a.status, a.tcName ?? "", "Missing", "", ""]
+        .map(csvEscape)
+        .join(","),
+    );
+  }
+  for (const email of report.unmatchedEmails) {
+    lines.push(
+      ["", "", email, "", "", "Attended (email not matched to an agent)", "", ""]
+        .map(csvEscape)
+        .join(","),
+    );
+  }
+
+  const slug = (session.title ?? "session")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 40);
+  return {
+    filename: `training-${slug || "session"}-${ymd(session.sessionDate)}.csv`,
+    // BOM so Excel opens UTF-8 names correctly.
+    csv: `\uFEFF${lines.join("\r\n")}\r\n`,
   };
 }
 
@@ -308,32 +672,21 @@ export async function setFollowUpNote(
   note: string,
   actor: AuthUser,
 ) {
-  if (actor.role !== "ADMIN" && actor.role !== "TERRITORY_COORDINATOR") {
-    throw errors.forbidden();
-  }
+  const record = await prisma.trainingAttendance.findUnique({
+    where: { id: attendanceId },
+    include: { agent: { select: { tcUserId: true } } },
+  });
+  if (!record) throw errors.notFound("Attendance record not found");
+
+  const allowed =
+    actor.role === "ADMIN" ||
+    (actor.role === "TERRITORY_COORDINATOR" &&
+      record.agent?.tcUserId === actor.id);
+  if (!allowed) throw errors.forbidden();
+
   const row = await prisma.trainingAttendance.update({
     where: { id: attendanceId },
     data: { followUpNote: note },
   });
-  return row;
-}
-
-function toPublicSession(session: {
-  id: string;
-  title: string | null;
-  sessionDate: Date;
-  attendanceToken: string | null;
-  attendanceOpen: boolean;
-  uploadedByUserId: string;
-  createdAt: Date;
-}) {
-  return {
-    id: session.id,
-    title: session.title,
-    sessionDate: session.sessionDate.toISOString().slice(0, 10),
-    attendanceToken: session.attendanceToken,
-    attendanceOpen: session.attendanceOpen,
-    uploadedByUserId: session.uploadedByUserId,
-    createdAt: session.createdAt.toISOString(),
-  };
+  return { id: row.id, followUpNote: row.followUpNote ?? undefined };
 }

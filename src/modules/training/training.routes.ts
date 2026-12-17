@@ -5,6 +5,16 @@ import { requireRoles, requireWrite } from "../../middleware/rbac.js";
 import { errors } from "../../lib/errors.js";
 import * as service from "./training.service.js";
 
+const MANAGERS = ["ADMIN", "TERRITORY_COORDINATOR"] as const;
+/** Read-only roles can view sessions and attendance but never manage them. */
+const READERS = [
+  "ADMIN",
+  "OPERATIONS_MANAGER",
+  "MD_VIEWER",
+  "TERRITORY_COORDINATOR",
+  "IREMBO_PARTNER",
+] as const;
+
 export const trainingRouter = Router();
 trainingRouter.use(authenticate);
 
@@ -26,7 +36,7 @@ trainingRouter.post(
 
 trainingRouter.get(
   "/sessions",
-  requireRoles("ADMIN", "TERRITORY_COORDINATOR", "OPERATIONS_MANAGER"),
+  requireRoles(...READERS),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -53,6 +63,70 @@ trainingRouter.get(
         String(req.params.token),
         req.user,
       );
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+trainingRouter.get(
+  "/sessions/:id/attendance.csv",
+  requireRoles(...READERS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const result = await service.exportSessionCsv(String(req.params.id), req.user);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${result.filename}"`,
+      );
+      res.send(result.csv);
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+trainingRouter.get(
+  "/sessions/:id",
+  requireRoles(...READERS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const data = await service.getSessionDetail(String(req.params.id), req.user);
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+trainingRouter.patch(
+  "/sessions/:id",
+  requireWrite,
+  requireRoles(...MANAGERS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = service.updateSessionSchema.parse(req.body);
+      const data = await service.updateSession(String(req.params.id), body, req.user);
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+trainingRouter.delete(
+  "/sessions/:id",
+  requireWrite,
+  requireRoles(...MANAGERS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const data = await service.deleteSession(String(req.params.id), req.user);
       res.json({ data });
     } catch (error) {
       next(error);
@@ -146,7 +220,7 @@ trainingRouter.post(
 
 trainingRouter.get(
   "/attendance/gaps",
-  requireRoles("ADMIN", "TERRITORY_COORDINATOR"),
+  requireRoles(...READERS),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
