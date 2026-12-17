@@ -3,6 +3,7 @@ import { writeAuditLog } from "../../lib/audit.js";
 import { AppError, errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 import { prisma } from "../../lib/prisma.js";
+import { isIremboPartner } from "../../lib/roles.js";
 import { isNationalReader } from "../../lib/tc-scope.js";
 import type { AuthUser } from "../../types/express.js";
 import {
@@ -403,6 +404,7 @@ export async function exportAgentsCsv(
 
   const truncated = rows.length > AGENT_EXPORT_MAX_ROWS;
   const slice = truncated ? rows.slice(0, AGENT_EXPORT_MAX_ROWS) : rows;
+  const omitClients = isIremboPartner(viewer.role);
 
   const header = [
     "code",
@@ -434,7 +436,7 @@ export async function exportAgentsCsv(
     "tcName",
     "recruitedByName",
     "compliance",
-    "clientsRegistered",
+    ...(omitClients ? [] : ["clientsRegistered"]),
     "examScore",
     "iremboAccountCreatedAt",
     "createdAt",
@@ -472,7 +474,7 @@ export async function exportAgentsCsv(
       csvEscape(row.tcUser?.name),
       csvEscape(row.recruitedBy?.name),
       csvEscape(row.compliance),
-      row.clientsRegistered,
+      ...(omitClients ? [] : [row.clientsRegistered]),
       row.examScore ?? "",
       csvEscape(row.iremboAccountCreatedAt?.toISOString()),
       csvEscape(row.createdAt.toISOString()),
@@ -1141,6 +1143,7 @@ export async function exportPerformanceReportCsv(
   viewer: AuthUser,
 ): Promise<{ filename: string; csv: string; truncated: boolean }> {
   const loaded = await loadPerformanceReport(query, viewer);
+  const omitClients = isIremboPartner(viewer.role);
 
   const header = [
     "code",
@@ -1149,7 +1152,7 @@ export async function exportPerformanceReportCsv(
     "province",
     "district",
     "tcName",
-    "clientsRegistered",
+    ...(omitClients ? [] : ["clientsRegistered"]),
     "examScore",
     "visitsTotal",
     "visitsConfirmed",
@@ -1171,7 +1174,7 @@ export async function exportPerformanceReportCsv(
       csvEscape(row.province),
       csvEscape(row.district),
       csvEscape(row.tcName),
-      row.clientsRegistered,
+      ...(omitClients ? [] : [row.clientsRegistered]),
       row.examScore ?? "",
       row.visits.total,
       row.visits.confirmed,
