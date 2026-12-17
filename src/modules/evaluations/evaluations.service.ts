@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env.js";
 import { brandedTextEmail, escapeHtml } from "../../lib/email-templates.js";
+import { csvEscape } from "../../lib/csv.js";
 import { errors } from "../../lib/errors.js";
 import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
@@ -8,6 +9,7 @@ import { isHoStaff, isIremboPartner } from "../../lib/roles.js";
 import type { AuthUser } from "../../types/express.js";
 import {
   assertAnswersComplete,
+  assertAnswersValid,
   gradeAnswers,
   stripCorrectOptions,
 } from "../form-templates/form-templates.service.js";
@@ -462,22 +464,137 @@ export async function getResults(id: string, actor: AuthUser) {
         averagePercent: avg,
       },
     }),
-    questions: tabs.flatMap((t) =>
-      (t.questions ?? []).map((q) => ({
-        id: q.id,
-        tabId: t.id,
-        tabTitle: t.title,
-        type: q.type,
-        label: q.label,
-        correctOption: (row.templateVersion.tabsJson as Array<{
-          questions?: Array<{ id: string; correctOption?: string }>;
-        }>)
-          .flatMap((tab) => tab.questions ?? [])
-          .find((qq) => qq.id === q.id)?.correctOption,
-      })),
-    ),
+    questions: questionSummaries(row.templateVersion.tabsJson, participants),
     participants,
   };
+}
+
+type StoredQuestion = {
+  id: string;
+  type: string;
+  label: string;
+  options?: string[];
+  correctOption?: string;
+  correctOptions?: string[];
+  points?: number;
+};
+
+/** Answer key of a question as a list (empty when the question is not graded). */
+function answerKey(q: StoredQuestion): string[] {
+  if (q.type === "yes_no") return q.correctOption ? [q.correctOption.toLowerCase()] : [];
+  if (q.correctOptions?.length) return q.correctOptions;
+  return q.correctOption ? [q.correctOption] : [];
+}
+
+/** Does a stored answer match the key? Mirrors `gradeAnswers`. */
+function isCorrect(q: StoredQuestion, value: unknown): boolean {
+  const key = answerKey(q);
+  if (key.length === 0) return false;
+  if (q.type === "yes_no") return value === (key[0] === "yes");
+  if (Array.isArray(value)) {
+    return value.length === key.length && key.every((k) => value.includes(k));
+  }
+  return typeof value === "string" && key.length === 1 && value === key[0];
+}
+
+/**
+ * Per-question summary for the results screen: the answer key (managers only
+ * see this endpoint) plus how many participants got each graded question right.
+ */
+function questionSummaries(
+  tabsJson: Prisma.JsonValue,
+  participants: Array<{ answers: Record<string, unknown> }>,
+) {
+  const tabs = (Array.isArray(tabsJson) ? tabsJson : []) as Array<{
+    id: string;
+    title: string;
+    questions?: StoredQuestion[];
+  }>;
+  return tabs.flatMap((tab) =>
+    (tab.questions ?? []).map((q) => {
+      const graded = answerKey(q).length > 0;
+      const correctCount = graded
+        ? participants.filter((p) => isCorrect(q, p.answers[q.id])).length
+        : undefined;
+      return {
+        id: q.id,
+        tabId: tab.id,
+        tabTitle: tab.title,
+        type: q.type,
+        label: q.label,
+        options: q.options,
+        correctOption: q.correctOption,
+        correctOptions: q.correctOptions,
+        points: q.points ?? 1,
+        graded,
+        correctCount,
+        correctRate:
+          graded && participants.length > 0
+            ? Math.round((correctCount! / participants.length) * 1000) / 10
+            : undefined,
+      };
+    }),
+  );
+}
+
+/** CSV of every submission: one row per agent, one column per question. */
+export async function exportResultsCsv(id: string, actor: AuthUser) {
+  const results = await getResults(id, actor);
+  const header = [
+    "Agent code",
+    "Agent name",
+    "Email",
+    "Score",
+    "Total",
+    "Percent",
+    "Submitted at",
+    ...results.questions.map((q) => `${q.tabTitle}: ${q.label}`),
+  ];
+  const lines = [header.map(csvEscape).join(",")];
+  for (const p of results.participants) {
+    const cells = results.questions.map((q) => {
+      const v = p.answers[q.id];
+      if (v == null) return "";
+      if (typeof v === "boolean") return v ? "Yes" : "No";
+      return Array.isArray(v) ? v.join(" | ") : String(v);
+    });
+    lines.push(
+      [
+        p.agentCode ?? "",
+        p.agentName,
+        p.email,
+        p.scoreCorrect,
+        p.scoreTotal,
+        p.percent,
+        p.submittedAt,
+        ...cells,
+      ]
+        .map(csvEscape)
+        .join(","),
+    );
+  }
+  const slug = results.campaign.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 40);
+  // BOM so Excel opens UTF-8 (Kinyarwanda / French accents) correctly.
+  return { filename: `evaluation-${slug || id}.csv`, csv: `\uFEFF${lines.join("\r\n")}\r\n` };
+}
+
+/** Copy an evaluation (any status) into a fresh draft with the same questions. */
+export async function duplicateCampaign(id: string, actor: AuthUser) {
+  if (!canManage(actor)) throw errors.forbidden();
+  const row = await loadCampaignOrThrow(id);
+  return createCampaign(
+    {
+      title: `${row.title} (copy)`.slice(0, 200),
+      description: row.description ?? undefined,
+      externalLink: row.externalLink ?? undefined,
+      tabs: row.templateVersion.tabsJson as CreateEvaluationInput["tabs"],
+    },
+    actor,
+  );
 }
 
 export async function overview(actor: AuthUser) {
@@ -595,6 +712,7 @@ export async function submitForAgent(
   if (existing) throw errors.conflict("You already submitted this evaluation");
 
   assertAnswersComplete(row.templateVersion.tabsJson, input.answers);
+  assertAnswersValid(row.templateVersion.tabsJson, input.answers);
   const score = gradeAnswers(row.templateVersion.tabsJson, input.answers);
 
   const created = await prisma.$transaction(async (tx) => {
