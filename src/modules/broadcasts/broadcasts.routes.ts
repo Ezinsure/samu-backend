@@ -170,8 +170,9 @@ broadcastsRouter.post(
     try {
       if (!req.user) throw errors.unauthorized();
       const id = String(req.params.id);
-      void service.processCampaign(id);
+      // Ownership/visibility check before kicking off send.
       const data = await service.getBroadcast(id, req.user);
+      void service.processCampaign(id);
       res.json({ data });
     } catch (error) {
       next(error);

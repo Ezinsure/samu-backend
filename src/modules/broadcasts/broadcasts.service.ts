@@ -289,6 +289,25 @@ function assertBroadcastAccess(actor: AuthUser) {
   }
 }
 
+/** Irembo partners only see campaigns they created; HO staff see all. */
+function campaignScopeWhere(
+  actor: AuthUser,
+): Prisma.BroadcastCampaignWhereInput {
+  if (isIremboPartner(actor.role)) {
+    return { createdByUserId: actor.id };
+  }
+  return {};
+}
+
+async function requireVisibleCampaign(id: string, actor: AuthUser) {
+  const row = await prisma.broadcastCampaign.findFirst({
+    where: { id, ...campaignScopeWhere(actor) },
+    select: { id: true, subject: true, bodyTemplate: true },
+  });
+  if (!row) throw errors.notFound("Campaign not found");
+  return row;
+}
+
 function dashboardUrl() {
   return `${env.FRONTEND_ORIGIN.replace(/\/$/, "")}/performance`;
 }
@@ -621,9 +640,11 @@ export async function listBroadcasts(
   actor: AuthUser,
 ) {
   assertBroadcastAccess(actor);
+  const where = campaignScopeWhere(actor);
   const [total, rows] = await Promise.all([
-    prisma.broadcastCampaign.count(),
+    prisma.broadcastCampaign.count({ where }),
     prisma.broadcastCampaign.findMany({
+      where,
       include: {
         createdBy: { select: { id: true, name: true, email: true } },
       },
@@ -645,8 +666,8 @@ export async function listBroadcasts(
 
 export async function getBroadcast(id: string, actor: AuthUser) {
   assertBroadcastAccess(actor);
-  const row = await prisma.broadcastCampaign.findUnique({
-    where: { id },
+  const row = await prisma.broadcastCampaign.findFirst({
+    where: { id, ...campaignScopeWhere(actor) },
     include: {
       createdBy: { select: { id: true, name: true, email: true } },
     },
@@ -693,11 +714,7 @@ export async function listDeliveries(
   actor: AuthUser,
 ) {
   assertBroadcastAccess(actor);
-  const campaign = await prisma.broadcastCampaign.findUnique({
-    where: { id: campaignId },
-    select: { id: true },
-  });
-  if (!campaign) throw errors.notFound("Campaign not found");
+  await requireVisibleCampaign(campaignId, actor);
 
   const where = { campaignId };
   const [total, rows] = await Promise.all([
@@ -738,11 +755,7 @@ export async function exportDeliveriesCsv(
   actor: AuthUser,
 ): Promise<{ filename: string; csv: string }> {
   assertBroadcastAccess(actor);
-  const campaign = await prisma.broadcastCampaign.findUnique({
-    where: { id: campaignId },
-    select: { id: true, subject: true, bodyTemplate: true },
-  });
-  if (!campaign) throw errors.notFound("Campaign not found");
+  const campaign = await requireVisibleCampaign(campaignId, actor);
 
   const rows = await prisma.broadcastDelivery.findMany({
     where: { campaignId },
