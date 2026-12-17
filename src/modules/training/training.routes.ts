@@ -40,8 +40,9 @@ trainingRouter.get(
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
-      const data = await service.listSessions(req.user);
-      res.json({ data });
+      const query = service.listSessionsQuerySchema.parse(req.query);
+      const result = await service.listSessions(req.user, query);
+      res.json({ data: result.data, meta: result.meta });
     } catch (error) {
       next(error);
     }

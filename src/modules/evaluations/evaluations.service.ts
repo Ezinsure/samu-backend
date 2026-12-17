@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env.js";
+import { writeAuditLog } from "../../lib/audit.js";
 import { brandedTextEmail, escapeHtml } from "../../lib/email-templates.js";
 import { csvEscape } from "../../lib/csv.js";
 import { errors } from "../../lib/errors.js";
@@ -15,6 +16,7 @@ import {
 } from "../form-templates/form-templates.service.js";
 import type {
   CreateEvaluationInput,
+  EvaluationResultsQuery,
   ListEvaluationsQuery,
   SubmitEvaluationInput,
   UpdateEvaluationInput,
@@ -127,20 +129,34 @@ export async function listCampaigns(
 ) {
   if (!canReadResults(actor)) throw errors.forbidden();
 
-  const rows = await prisma.evaluationCampaign.findMany({
-    where: query.status ? { status: query.status } : undefined,
-    include: {
-      _count: { select: { submissions: true } },
-      templateVersion: {
-        include: {
-          template: { select: { id: true, title: true, purpose: true } },
+  const where = query.status ? { status: query.status } : undefined;
+  const [total, rows] = await Promise.all([
+    prisma.evaluationCampaign.count({ where }),
+    prisma.evaluationCampaign.findMany({
+      where,
+      include: {
+        _count: { select: { submissions: true } },
+        templateVersion: {
+          include: {
+            template: { select: { id: true, title: true, purpose: true } },
+          },
         },
       },
-    },
-    orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
-  });
+      orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
+  ]);
 
-  return rows.map((row) => toPublicCampaign(row));
+  return {
+    data: rows.map((row) => toPublicCampaign(row)),
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
+  };
 }
 
 export async function getCampaign(id: string, actor: AuthUser) {
@@ -223,6 +239,14 @@ export async function createCampaign(
     },
   });
 
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "evaluation.created",
+    objectType: "EvaluationCampaign",
+    objectId: row.id,
+    summary: `${actor.name} created evaluation "${row.title}"`,
+  });
+
   return toPublicCampaign(row, { tabs: row.templateVersion.tabsJson });
 }
 
@@ -284,6 +308,14 @@ export async function updateCampaign(
         },
       },
     },
+  });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "evaluation.updated",
+    objectType: "EvaluationCampaign",
+    objectId: id,
+    summary: `${actor.name} updated draft evaluation "${updated.title}"`,
   });
 
   return toPublicCampaign(updated, { tabs: updated.templateVersion.tabsJson });
@@ -370,6 +402,14 @@ export async function publishCampaign(id: string, actor: AuthUser) {
     description: row.description,
   });
 
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "evaluation.published",
+    objectType: "EvaluationCampaign",
+    objectId: id,
+    summary: `${actor.name} published evaluation "${row.title}"`,
+  });
+
   return getCampaign(id, actor);
 }
 
@@ -386,10 +426,22 @@ export async function closeCampaign(id: string, actor: AuthUser) {
     data: { status: "closed", closesAt: row.closesAt ?? new Date() },
   });
 
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "evaluation.closed",
+    objectType: "EvaluationCampaign",
+    objectId: id,
+    summary: `${actor.name} closed evaluation "${row.title}"`,
+  });
+
   return getCampaign(id, actor);
 }
 
-export async function getResults(id: string, actor: AuthUser) {
+export async function getResults(
+  id: string,
+  actor: AuthUser,
+  query: EvaluationResultsQuery = { page: 1, pageSize: 50 },
+) {
   if (!canReadResults(actor)) throw errors.forbidden();
   const row = await loadCampaignOrThrow(id);
 
@@ -456,6 +508,10 @@ export async function getResults(id: string, actor: AuthUser) {
             10,
         ) / 10;
 
+  const total = participants.length;
+  const start = (query.page - 1) * query.pageSize;
+  const pageParticipants = participants.slice(start, start + query.pageSize);
+
   return {
     campaign: toPublicCampaign(row, {
       tabs: row.templateVersion.tabsJson,
@@ -464,8 +520,15 @@ export async function getResults(id: string, actor: AuthUser) {
         averagePercent: avg,
       },
     }),
+    // Question stats always use the full cohort so rates stay accurate.
     questions: questionSummaries(row.templateVersion.tabsJson, participants),
-    participants,
+    participants: pageParticipants,
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
   };
 }
 
@@ -539,7 +602,8 @@ function questionSummaries(
 
 /** CSV of every submission: one row per agent, one column per question. */
 export async function exportResultsCsv(id: string, actor: AuthUser) {
-  const results = await getResults(id, actor);
+  // CSV exports the full cohort (capped by the results query max).
+  const results = await getResults(id, actor, { page: 1, pageSize: 5_000 });
   const header = [
     "Agent code",
     "Agent name",

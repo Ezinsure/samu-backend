@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { writeAuditLog } from "../../lib/audit.js";
 import { prisma } from "../../lib/prisma.js";
 import { errors } from "../../lib/errors.js";
 import { isHoStaff, isIremboPartner } from "../../lib/roles.js";
@@ -159,6 +160,14 @@ export async function createTemplate(
     include: { versions: { orderBy: { version: "desc" } } },
   });
 
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "form_template.created",
+    objectType: "FormTemplate",
+    objectId: row.id,
+    summary: `${actor.name} created ${row.purpose} template "${row.title}"`,
+  });
+
   return toPublicTemplate(row);
 }
 
@@ -221,6 +230,14 @@ export async function updateDraft(
     });
   });
 
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "form_template.draft_updated",
+    objectType: "FormTemplate",
+    objectId: id,
+    summary: `${actor.name} updated draft of "${updated.title}"`,
+  });
+
   return toPublicTemplate(updated);
 }
 
@@ -259,6 +276,14 @@ export async function publishTemplate(id: string, actor: AuthUser) {
       where: { id },
       data: { status: "published" },
     });
+  });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "form_template.published",
+    objectType: "FormTemplate",
+    objectId: id,
+    summary: `${actor.name} published ${row.purpose} template "${row.title}"`,
   });
 
   return getTemplate(id, actor);

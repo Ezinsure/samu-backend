@@ -708,13 +708,21 @@ export async function listMyVisits(viewer: AuthUser): Promise<PublicVisit[]> {
   return rows.map((row) => toPublicVisit(row, undefined, viewer));
 }
 
+/** Pending and delivery_failed both still need an agent answer. */
+export function canAgentRespondToVisitStatus(
+  status: Visit["confirmationStatus"],
+): boolean {
+  return status === "pending" || status === "delivery_failed";
+}
+
 function assertAwaitingConfirmation(status: Visit["confirmationStatus"]) {
-  if (status !== "pending" && status !== "delivery_failed") {
+  if (!canAgentRespondToVisitStatus(status)) {
     throw errors.badRequest("This visit is no longer awaiting confirmation");
   }
 }
 
-function disputeNotePatch(
+/** Pure helper — unit-tested. Appends dispute notes without wiping TC notes. */
+export function disputeNotePatch(
   existingChallenges: string | null,
   note: string | undefined,
   decision: "confirmed" | "disputed",
