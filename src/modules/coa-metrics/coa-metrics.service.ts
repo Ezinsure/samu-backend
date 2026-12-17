@@ -97,25 +97,14 @@ export async function ensureCoaMetricCatalog(): Promise<number> {
   return upserted;
 }
 
-export async function listMetrics(
-  viewer: AuthUser,
-  opts: { includeDisabled?: boolean } = {},
-): Promise<PublicCoaMetric[]> {
-  if (!canReadCatalog(viewer.role)) throw errors.forbidden();
-
-  // Keep metric evidence modes + variant field schemas aligned with the
-  // code catalog (e.g. smartphones → client_rows with stock consume).
+/** Enabled metrics for internal jobs (broadcasts) — no RBAC gate. */
+export async function listEnabledMetricsCatalog(): Promise<PublicCoaMetric[]> {
   await ensureCoaMetricCatalog();
-
-  const includeDisabled =
-    opts.includeDisabled ?? viewer.role === "ADMIN";
-
   const rows = await prisma.coaMetric.findMany({
-    where: includeDisabled ? undefined : { enabled: true },
+    where: { enabled: true },
     orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
   });
-
-  const withVariants = await Promise.all(
+  return Promise.all(
     rows.map(async (row) => {
       const variants = await listVariantsForMetric(row.id, {
         includeDisabled: false,
@@ -123,7 +112,33 @@ export async function listMetrics(
       return toPublic(row, variants);
     }),
   );
-  return withVariants;
+}
+
+export async function listMetrics(
+  viewer: AuthUser,
+  opts: { includeDisabled?: boolean } = {},
+): Promise<PublicCoaMetric[]> {
+  if (!canReadCatalog(viewer.role)) throw errors.forbidden();
+
+  const includeDisabled =
+    opts.includeDisabled ?? viewer.role === "ADMIN";
+
+  if (!includeDisabled) {
+    return listEnabledMetricsCatalog();
+  }
+
+  await ensureCoaMetricCatalog();
+  const rows = await prisma.coaMetric.findMany({
+    orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+  });
+  return Promise.all(
+    rows.map(async (row) => {
+      const variants = await listVariantsForMetric(row.id, {
+        includeDisabled: false,
+      });
+      return toPublic(row, variants);
+    }),
+  );
 }
 
 export async function getMetricByKey(

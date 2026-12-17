@@ -11,7 +11,7 @@ import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff, isIremboPartner } from "../../lib/roles.js";
 import type { AuthUser } from "../../types/express.js";
-import { getAdminMonthReport } from "../coa-performance/coa-performance.service.js";
+import { loadCoaMonthReport } from "../coa-performance/coa-performance.service.js";
 import {
   listAudiencePresetMeta,
   resolveAudienceUsers,
@@ -332,7 +332,7 @@ type Recipient = {
 };
 
 type ReportRow = Awaited<
-  ReturnType<typeof getAdminMonthReport>
+  ReturnType<typeof loadCoaMonthReport>
 >["rows"][number];
 
 function varsFromReportRow(
