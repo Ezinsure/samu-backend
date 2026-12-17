@@ -289,6 +289,32 @@ export async function publishTemplate(id: string, actor: AuthUser) {
   return getTemplate(id, actor);
 }
 
+/** Deactivate a form so it is no longer the active published template. */
+export async function archiveTemplate(id: string, actor: AuthUser) {
+  if (!canManageTemplates(actor)) throw errors.forbidden();
+
+  const row = await prisma.formTemplate.findUnique({ where: { id } });
+  if (!row) throw errors.notFound("Form template not found");
+  if (row.status === "archived") {
+    return getTemplate(id, actor);
+  }
+
+  await prisma.formTemplate.update({
+    where: { id },
+    data: { status: "archived" },
+  });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "form_template.archived",
+    objectType: "FormTemplate",
+    objectId: id,
+    summary: `${actor.name} deactivated ${row.purpose} template "${row.title}"`,
+  });
+
+  return getTemplate(id, actor);
+}
+
 type TabQuestion = {
   id: string;
   type: string;
