@@ -14,6 +14,7 @@ import {
   gradeAnswers,
   stripCorrectOptions,
 } from "../form-templates/form-templates.service.js";
+import { createNotifications } from "../notifications/notifications.service.js";
 import type {
   CreateEvaluationInput,
   EvaluationResultsQuery,
@@ -361,6 +362,37 @@ async function notifyAdminsPublished(campaign: {
   );
 }
 
+async function notifyAgentsEvaluationPublished(campaign: {
+  id: string;
+  title: string;
+  description: string | null;
+}) {
+  const agents = await prisma.user.findMany({
+    where: {
+      role: "AGENT",
+      status: "active",
+      agentId: { not: null },
+      agent: { status: "Certified" },
+    },
+    select: { id: true },
+  });
+  if (agents.length === 0) return;
+
+  const href = `/agent/evaluations/${campaign.id}`;
+  await createNotifications(
+    agents.map((agent) => ({
+      userId: agent.id,
+      type: "evaluation.published",
+      title: `New evaluation: ${campaign.title}`,
+      body:
+        campaign.description?.trim() ||
+        "A new evaluation is available. Open it to complete the assessment.",
+      href,
+      meta: { campaignId: campaign.id },
+    })),
+  );
+}
+
 export async function publishCampaign(id: string, actor: AuthUser) {
   if (!canManage(actor)) throw errors.forbidden();
   const row = await loadCampaignOrThrow(id);
@@ -400,6 +432,13 @@ export async function publishCampaign(id: string, actor: AuthUser) {
     id: row.id,
     title: row.title,
     description: row.description,
+  });
+  void notifyAgentsEvaluationPublished({
+    id: row.id,
+    title: row.title,
+    description: row.description,
+  }).catch(() => {
+    /* best-effort in-app notify */
   });
 
   await writeAuditLog({

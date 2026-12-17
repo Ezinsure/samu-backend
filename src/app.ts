@@ -40,6 +40,7 @@ import { broadcastsRouter } from "./modules/broadcasts/broadcasts.routes.js";
 import { formTemplatesRouter } from "./modules/form-templates/form-templates.routes.js";
 import { evaluationsRouter } from "./modules/evaluations/evaluations.routes.js";
 import { locationMovesRouter } from "./modules/location-moves/location-moves.routes.js";
+import { notificationsRouter } from "./modules/notifications/notifications.routes.js";
 import { visitConfirmPublicRouter } from "./modules/visits/visits-confirm.public.routes.js";
 
 /**
@@ -112,6 +113,7 @@ export function createApp() {
   api.use("/form-templates", formTemplatesRouter);
   api.use("/evaluations", evaluationsRouter);
   api.use("/location-moves", locationMovesRouter);
+  api.use("/notifications", notificationsRouter);
   api.use("/visit-coverage", visitCoverageRouter);
   app.use("/api/v1", api);
 
