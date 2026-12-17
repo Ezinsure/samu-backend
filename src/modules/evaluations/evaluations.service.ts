@@ -124,6 +124,33 @@ async function loadCampaignOrThrow(id: string) {
   return row;
 }
 
+function gradeLetter(percent: number): string {
+  if (percent >= 90) return "A";
+  if (percent >= 80) return "B";
+  if (percent >= 70) return "C";
+  if (percent >= 60) return "D";
+  return "F";
+}
+
+function gradeDistribution(percents: number[]) {
+  const buckets: Record<string, number> = { A: 0, B: 0, C: 0, D: 0, F: 0 };
+  for (const p of percents) {
+    buckets[gradeLetter(p)] += 1;
+  }
+  return buckets;
+}
+
+async function countExpectedCertifiedAgents() {
+  return prisma.user.count({
+    where: {
+      role: "AGENT",
+      status: "active",
+      agentId: { not: null },
+      agent: { status: "Certified" },
+    },
+  });
+}
+
 export async function listCampaigns(
   query: ListEvaluationsQuery,
   actor: AuthUser,
@@ -149,8 +176,40 @@ export async function listCampaigns(
     }),
   ]);
 
+  const avgByCampaign = new Map<string, number | null>();
+  if (rows.length > 0) {
+    const avgs = await prisma.evaluationSubmission.groupBy({
+      by: ["campaignId"],
+      where: { campaignId: { in: rows.map((r) => r.id) } },
+      _avg: { percent: true },
+    });
+    for (const row of avgs) {
+      avgByCampaign.set(
+        row.campaignId,
+        row._avg.percent != null
+          ? Math.round(row._avg.percent * 10) / 10
+          : null,
+      );
+    }
+  }
+
+  const expectedAgents = await countExpectedCertifiedAgents();
+
   return {
-    data: rows.map((row) => toPublicCampaign(row)),
+    data: rows.map((row) => {
+      const submissions = row._count.submissions;
+      const averagePercent = avgByCampaign.get(row.id) ?? null;
+      return {
+        ...toPublicCampaign(row, {
+          stats: { submissions, averagePercent },
+        }),
+        expectedAgents,
+        completionRate:
+          expectedAgents > 0
+            ? Math.round((submissions / expectedAgents) * 1000) / 10
+            : null,
+      };
+    }),
     meta: {
       page: query.page,
       pageSize: query.pageSize,
@@ -571,6 +630,28 @@ export async function getResults(
             10,
         ) / 10;
 
+  const expectedAgents = await countExpectedCertifiedAgents();
+  const submittedUserIds = participants.map((p) => p.agentUserId);
+  const notSubmittedAgents = await prisma.user.findMany({
+    where: {
+      role: "AGENT",
+      status: "active",
+      agentId: { not: null },
+      agent: { status: "Certified" },
+      ...(submittedUserIds.length > 0
+        ? { id: { notIn: submittedUserIds } }
+        : {}),
+    },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      agent: { select: { code: true, name: true } },
+    },
+    orderBy: { name: "asc" },
+    take: 200,
+  });
+
   const total = participants.length;
   const start = (query.page - 1) * query.pageSize;
   const pageParticipants = participants.slice(start, start + query.pageSize);
@@ -586,6 +667,19 @@ export async function getResults(
     // Question stats always use the full cohort so rates stay accurate.
     questions: questionSummaries(row.templateVersion.tabsJson, participants),
     participants: pageParticipants,
+    expectedAgents,
+    notSubmittedCount: Math.max(0, expectedAgents - participants.length),
+    completionRate:
+      expectedAgents > 0
+        ? Math.round((participants.length / expectedAgents) * 1000) / 10
+        : null,
+    gradeDistribution: gradeDistribution(participants.map((p) => p.percent)),
+    notSubmitted: notSubmittedAgents.map((u) => ({
+      agentUserId: u.id,
+      agentName: u.agent?.name ?? u.name,
+      agentCode: u.agent?.code,
+      email: u.email,
+    })),
     meta: {
       page: query.page,
       pageSize: query.pageSize,
@@ -727,15 +821,30 @@ export async function duplicateCampaign(id: string, actor: AuthUser) {
 export async function overview(actor: AuthUser) {
   if (!canReadResults(actor)) throw errors.forbidden();
 
-  const [openCount, closedCount, submissionAgg, recent] = await Promise.all([
+  const [
+    openCount,
+    closedCount,
+    submissionAgg,
+    recent,
+    expectedAgents,
+    allPercents,
+  ] = await Promise.all([
     prisma.evaluationCampaign.count({ where: { status: "open" } }),
     prisma.evaluationCampaign.count({ where: { status: "closed" } }),
-    prisma.evaluationSubmission.aggregate({ _avg: { percent: true }, _count: true }),
+    prisma.evaluationSubmission.aggregate({
+      _avg: { percent: true },
+      _count: true,
+    }),
     prisma.evaluationCampaign.findMany({
       where: { status: { in: ["open", "closed"] } },
       include: { _count: { select: { submissions: true } } },
       orderBy: { publishedAt: "desc" },
       take: 8,
+    }),
+    countExpectedCertifiedAgents(),
+    prisma.evaluationSubmission.findMany({
+      select: { percent: true },
+      take: 10_000,
     }),
   ]);
 
@@ -747,6 +856,8 @@ export async function overview(actor: AuthUser) {
       submissionAgg._avg.percent != null
         ? Math.round(submissionAgg._avg.percent * 10) / 10
         : null,
+    expectedCertifiedAgents: expectedAgents,
+    gradeDistribution: gradeDistribution(allPercents.map((r) => r.percent)),
     recent: recent.map((r) => toPublicCampaign(r)),
   };
 }
@@ -866,17 +977,34 @@ export async function submitForAgent(
     });
   });
 
+  const letter =
+    created.scoreTotal === 0 ? null : gradeLetter(created.percent);
+  const gradeLabel =
+    letter === "A"
+      ? "Excellent"
+      : letter === "B"
+        ? "Strong"
+        : letter === "C"
+          ? "Satisfactory"
+          : letter === "D"
+            ? "Needs improvement"
+            : letter === "F"
+              ? "Unsatisfactory"
+              : null;
+
   return {
     id: created.id,
     campaignId: id,
     scoreCorrect: created.scoreCorrect,
     scoreTotal: created.scoreTotal,
     percent: created.percent,
+    gradeLetter: letter ?? undefined,
+    gradeLabel: gradeLabel ?? undefined,
     submittedAt: created.submittedAt.toISOString(),
     message:
       created.scoreTotal === 0
         ? "Submitted. No auto-graded questions on this evaluation."
-        : `You scored ${created.scoreCorrect}/${created.scoreTotal} (${created.percent}%).`,
+        : `You scored ${created.scoreCorrect}/${created.scoreTotal} (${created.percent}%) — grade ${letter}.`,
   };
 }
 
