@@ -13,8 +13,10 @@ describe("visit confirmation decisions", () => {
     expect(canAgentRespondToVisitStatus("expired")).toBe(false);
   });
 
-  it("ignores notes on confirm", () => {
-    expect(disputeNotePatch(null, "something", "confirmed")).toEqual({});
+  it("stores a confirm note when the agent leaves a comment", () => {
+    expect(disputeNotePatch(null, "something", "confirmed")).toEqual({
+      challenges: "Agent comment: something",
+    });
   });
 
   it("stores a dispute note when challenges are empty", () => {
