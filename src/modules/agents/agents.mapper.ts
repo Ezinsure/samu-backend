@@ -165,6 +165,8 @@ export type PublicAgent = {
   createdAt: string;
   tcName?: string;
   recruitedByName?: string;
+  /** Only sent to roles that manage portal logins (Admin / Ops). */
+  hasPortalAccount?: boolean;
 };
 
 export function toPublicAgent(
@@ -178,6 +180,7 @@ export function toPublicAgent(
     nidFullAvailable?: boolean;
     /** Irembo partners never receive the registered GPS point. */
     hideLocation?: boolean;
+    hasPortalAccount?: boolean;
   },
 ): PublicAgent {
   const status = statusToApi(agent.status);
@@ -236,5 +239,6 @@ export function toPublicAgent(
     createdAt: agent.createdAt.toISOString(),
     tcName: extras?.tcName,
     recruitedByName: extras?.recruitedByName,
+    hasPortalAccount: extras?.hasPortalAccount,
   };
 }

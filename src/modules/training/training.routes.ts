@@ -202,6 +202,20 @@ trainingRouter.get(
   },
 );
 
+trainingRouter.get(
+  "/me/attendance-summary",
+  requireRoles("AGENT"),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const data = await service.getMyAttendanceSummary(req.user);
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
 trainingRouter.post(
   "/attendance/upload",
   requireWrite,

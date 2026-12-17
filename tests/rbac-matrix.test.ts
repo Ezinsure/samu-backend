@@ -72,6 +72,7 @@ describe("RBAC matrix", () => {
       [
         "GET /agents",
         "GET /agents/:id",
+        "GET /agents/:id/performance",
         "GET /agents/export.csv",
         "GET /agents/filters",
         "GET /broadcasts",
@@ -154,6 +155,27 @@ describe("RBAC matrix", () => {
         r !== "POST /form-templates/responses",
     );
     expect(forbidden).toEqual([]);
+  });
+
+  it("only Admin/Ops can create portal accounts, in bulk or singly", () => {
+    const creators = (path: string) =>
+      ALL.find((e) => e.method === "POST" && e.path === path)?.roles;
+    expect(creators("/agents/portal-accounts/bulk")).toEqual([
+      "ADMIN",
+      "OPERATIONS_MANAGER",
+    ]);
+    expect(creators("/agents/:id/portal-account")).toEqual([
+      "ADMIN",
+      "OPERATIONS_MANAGER",
+    ]);
+  });
+
+  it("agent performance is hidden from agents and recruiters", () => {
+    const route = "GET /agents/:id/performance";
+    expect(reachable("AGENT")).not.toContain(route);
+    expect(reachable("COMMUNITY_OPPORTUNITY_ASSOCIATE")).not.toContain(route);
+    expect(reachable("IREMBO_PARTNER")).toContain(route);
+    expect(reachable("TERRITORY_COORDINATOR")).toContain(route);
   });
 
   it("MD_VIEWER is read-only", () => {

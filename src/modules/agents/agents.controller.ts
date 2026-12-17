@@ -6,6 +6,7 @@ import {
   agentInputSchema,
   agentListQuerySchema,
   assignTcSchema,
+  bulkPortalAccountSchema,
   pipelineActionSchema,
   reviewActionSchema,
 } from "./agents.schemas.js";
@@ -123,6 +124,35 @@ export const assignTc: RequestHandler = async (req, res, next) => {
       req.user,
     );
     res.json({ data: { agent } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /api/v1/agents/:id/performance — visits, training and evaluation snapshot. */
+export const getPerformance: RequestHandler = async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const { id } = agentIdParamSchema.parse(req.params);
+    const data = await agentsService.getAgentPerformance(id, req.user);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** POST /api/v1/agents/portal-accounts/bulk — create several portal logins. */
+export const bulkCreatePortalAccounts: RequestHandler = async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const body = bulkPortalAccountSchema.parse(req.body);
+    const data = await agentsService.bulkCreatePortalAccounts(
+      body.agentIds,
+      req.user,
+      { ip: req.ip, userAgent: req.get("user-agent") ?? undefined },
+    );
+    res.status(200).json({ data });
   } catch (error) {
     next(error);
   }

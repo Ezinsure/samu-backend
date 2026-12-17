@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { writeAuditLog } from "../../lib/audit.js";
-import { errors } from "../../lib/errors.js";
+import { AppError, errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 import { prisma } from "../../lib/prisma.js";
 import { isNationalReader } from "../../lib/tc-scope.js";
@@ -21,6 +21,7 @@ import type {
   PipelineActionInput,
 } from "./agents.schemas.js";
 import { createUser } from "../users/users.service.js";
+import { attendanceSummaryForAgent } from "../training/training.service.js";
 import { hidesLocationEvidence, redactVisitEvidence } from "../../lib/privacy.js";
 
 /** Roles that may see / export the full National ID. */
@@ -93,6 +94,7 @@ function buildAgentWhere(
     tcUserId?: string;
     unassigned?: boolean;
     reviewStatus?: AgentListQuery["reviewStatus"];
+    portalAccount?: AgentListQuery["portalAccount"];
     createdFrom?: string;
     createdTo?: string;
   },
@@ -115,6 +117,11 @@ function buildAgentWhere(
   if (query.status) where.status = statusFromApi(query.status);
   if (query.compliance) where.compliance = query.compliance;
   if (query.reviewStatus) where.reviewStatus = query.reviewStatus;
+  // Portal-login state is only meaningful (and only visible) to user managers.
+  if (query.portalAccount && canSeePortalState(viewer)) {
+    where.portalUsers =
+      query.portalAccount === "none" ? { none: {} } : { some: {} };
+  }
   if (query.search) {
     where.OR = [
       { name: { contains: query.search, mode: "insensitive" } },
@@ -137,6 +144,11 @@ function buildAgentWhere(
   }
 
   return where;
+}
+
+/** Admin / Ops manage portal logins, so only they see who has one. */
+function canSeePortalState(viewer: AuthUser): boolean {
+  return viewer.role === "ADMIN" || viewer.role === "OPERATIONS_MANAGER";
 }
 
 function canManageAgents(role: AuthUser["role"]): boolean {
@@ -327,11 +339,14 @@ export async function listAgents(
     include: {
       tcUser: { select: { name: true } },
       recruitedBy: { select: { name: true } },
+      // Just enough to flag "has a login" (cheap, one row); only exposed to Admin/Ops.
+      portalUsers: { select: { id: true }, take: 1 },
     },
     orderBy,
     skip: (query.page - 1) * query.pageSize,
     take: query.pageSize,
   });
+  const showPortalState = canSeePortalState(viewer);
 
   return {
     data: rows.map((row) =>
@@ -339,6 +354,9 @@ export async function listAgents(
         tcName: row.tcUser?.name,
         recruitedByName: row.recruitedBy?.name,
         hideLocation: hidesLocationEvidence(viewer.role),
+        hasPortalAccount: showPortalState
+          ? row.portalUsers.length > 0
+          : undefined,
         ...nidExtrasForViewer(row, viewer),
       }),
     ),
@@ -633,6 +651,202 @@ export async function createPortalAccount(
   });
 
   return result;
+}
+
+export type BulkPortalResult = {
+  agentId: string;
+  code?: string;
+  name?: string;
+  outcome: "created" | "skipped" | "failed";
+  /** Human-readable reason (why it was skipped / failed). */
+  message?: string;
+  invite?: "none" | "sent" | "not_configured" | "failed";
+};
+
+/**
+ * Create portal accounts for several certified agents at once.
+ * Runs one at a time (each sends an invite email) and never aborts the batch:
+ * every agent gets its own outcome so the UI can show exactly who was skipped
+ * (e.g. no email on file) and why.
+ */
+export async function bulkCreatePortalAccounts(
+  agentIds: string[],
+  actor: AuthUser,
+  meta?: { ip?: string; userAgent?: string },
+): Promise<{
+  results: BulkPortalResult[];
+  created: number;
+  skipped: number;
+  failed: number;
+}> {
+  if (actor.role !== "ADMIN" && actor.role !== "OPERATIONS_MANAGER") {
+    throw errors.forbidden("Only Admin or Ops can create agent portal accounts");
+  }
+
+  const unique = [...new Set(agentIds)];
+  const agents = await prisma.agent.findMany({
+    where: { id: { in: unique } },
+    select: { id: true, code: true, name: true },
+  });
+  const byId = new Map(agents.map((a) => [a.id, a]));
+
+  const results: BulkPortalResult[] = [];
+  for (const agentId of unique) {
+    const agent = byId.get(agentId);
+    if (!agent) {
+      results.push({ agentId, outcome: "failed", message: "Agent not found" });
+      continue;
+    }
+    try {
+      const created = await createPortalAccount(agentId, actor, meta);
+      results.push({
+        agentId,
+        code: agent.code,
+        name: agent.name,
+        outcome: "created",
+        invite: created.invite,
+      });
+    } catch (error) {
+      // 400/409 are expected business refusals (no email, not certified, already
+      // has an account) -> "skipped"; anything else is a genuine failure.
+      const expected =
+        error instanceof AppError &&
+        (error.statusCode === 400 || error.statusCode === 409);
+      if (!expected) {
+        logger.error({ err: error, agentId }, "Bulk portal account failed");
+      }
+      results.push({
+        agentId,
+        code: agent.code,
+        name: agent.name,
+        outcome: expected ? "skipped" : "failed",
+        message:
+          error instanceof Error ? error.message : "Could not create account",
+      });
+    }
+  }
+
+  return {
+    results,
+    created: results.filter((r) => r.outcome === "created").length,
+    skipped: results.filter((r) => r.outcome === "skipped").length,
+    failed: results.filter((r) => r.outcome === "failed").length,
+  };
+}
+
+const PERFORMANCE_ROLES = new Set([
+  "ADMIN",
+  "OPERATIONS_MANAGER",
+  "MD_VIEWER",
+  "TERRITORY_COORDINATOR",
+  "IREMBO_PARTNER",
+]);
+
+/**
+ * One agent's performance snapshot: visits, training attendance and
+ * evaluations. No GPS / validation evidence is included, so it is safe for
+ * Irembo partners as well as staff. A TC only sees their own agents.
+ */
+export async function getAgentPerformance(id: string, viewer: AuthUser) {
+  if (!PERFORMANCE_ROLES.has(viewer.role)) throw errors.forbidden();
+
+  const agent = await prisma.agent.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      createdAt: true,
+      tcUserId: true,
+      recruitedByUserId: true,
+      lastVisitAt: true,
+      clientsRegistered: true,
+      examScore: true,
+    },
+  });
+  if (!agent) throw errors.notFound("Agent not found");
+  assertCanViewAgent(agent, viewer);
+
+  const since30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const [visitGroups, visitsLast30, attendance, portalUser, submissions, openCampaigns] =
+    await Promise.all([
+      prisma.visit.groupBy({
+        by: ["confirmationStatus"],
+        where: { agentId: id },
+        _count: { _all: true },
+      }),
+      prisma.visit.count({ where: { agentId: id, startedAt: { gte: since30 } } }),
+      attendanceSummaryForAgent(agent),
+      prisma.user.findFirst({ where: { agentId: id }, select: { id: true } }),
+      prisma.evaluationSubmission.findMany({
+        where: { agentId: id },
+        orderBy: { submittedAt: "desc" },
+        take: 50,
+        include: { campaign: { select: { id: true, title: true } } },
+      }),
+      prisma.evaluationCampaign.findMany({
+        where: { status: "open" },
+        select: { id: true, title: true, closesAt: true },
+      }),
+    ]);
+
+  const byStatus = Object.fromEntries(
+    visitGroups.map((g) => [g.confirmationStatus, g._count._all]),
+  ) as Record<string, number>;
+  const totalVisits = visitGroups.reduce((sum, g) => sum + g._count._all, 0);
+  const confirmed = byStatus.confirmed ?? 0;
+  const disputed = byStatus.disputed ?? 0;
+  // Only visits the agent actually answered count towards the confirmation rate.
+  const answered = confirmed + disputed;
+
+  const submittedCampaignIds = new Set(submissions.map((s) => s.campaignId));
+  const pending = openCampaigns.filter((c) => !submittedCampaignIds.has(c.id));
+  const avgPercent =
+    submissions.length === 0
+      ? null
+      : Math.round(
+          (submissions.reduce((sum, s) => sum + s.percent, 0) /
+            submissions.length) *
+            10,
+        ) / 10;
+
+  return {
+    agentId: id,
+    clientsRegistered: agent.clientsRegistered,
+    examScore: agent.examScore ?? null,
+    visits: {
+      total: totalVisits,
+      last30Days: visitsLast30,
+      lastVisitAt: agent.lastVisitAt?.toISOString() ?? null,
+      confirmed,
+      disputed,
+      pending: byStatus.pending ?? 0,
+      expired: byStatus.expired ?? 0,
+      deliveryFailed: byStatus.delivery_failed ?? 0,
+      confirmationRatePercent:
+        answered === 0 ? null : Math.round((confirmed / answered) * 1000) / 10,
+    },
+    training: attendance,
+    evaluations: {
+      submitted: submissions.length,
+      averagePercent: avgPercent,
+      // Without a portal login the agent cannot take evaluations at all.
+      hasPortalAccount: Boolean(portalUser),
+      pending: portalUser
+        ? pending.map((c) => ({
+            campaignId: c.id,
+            title: c.title,
+            closesAt: c.closesAt?.toISOString(),
+          }))
+        : [],
+      items: submissions.map((s) => ({
+        campaignId: s.campaign.id,
+        title: s.campaign.title,
+        scoreCorrect: s.scoreCorrect,
+        scoreTotal: s.scoreTotal,
+        percent: s.percent,
+        submittedAt: s.submittedAt.toISOString(),
+      })),
+    },
+  };
 }
 
 export async function createAgent(
