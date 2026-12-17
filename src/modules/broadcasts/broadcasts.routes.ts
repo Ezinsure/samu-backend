@@ -42,9 +42,10 @@ broadcastsRouter.use(authenticate);
 broadcastsRouter.get(
   "/meta",
   requireRoles(...BROADCAST_ROLES),
-  async (_req, res, next) => {
+  async (req, res, next) => {
     try {
-      res.json({ data: service.getBroadcastMeta() });
+      if (!req.user) throw errors.unauthorized();
+      res.json({ data: service.getBroadcastMeta(req.user) });
     } catch (error) {
       next(error);
     }

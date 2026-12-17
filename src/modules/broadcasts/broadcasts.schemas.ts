@@ -14,9 +14,20 @@ export const AUDIENCE_PRESET_KEYS = [
   "coa_below_percent",
   "coa_above_percent",
   "active_tcs",
+  "active_admins",
+  "certified_agents",
   "all_active_users",
   "selected_users",
 ] as const;
+
+/** Presets Irembo partners may use (server-enforced). */
+export const IREMBO_AUDIENCE_PRESET_KEYS = [
+  "active_admins",
+  "certified_agents",
+] as const;
+
+/** Templates Irembo partners may use (server-enforced). */
+export const IREMBO_TEMPLATE_KEYS = ["blank_custom"] as const;
 
 export const audienceFilterSchema = z
   .object({

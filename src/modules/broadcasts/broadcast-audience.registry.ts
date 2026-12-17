@@ -162,6 +162,52 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
     resolve: async (ctx) =>
       listActiveUsers(ctx, ["TERRITORY_COORDINATOR"]),
   },
+  active_admins: {
+    key: "active_admins",
+    label: "All active Admins",
+    description: "Every active Administrator account.",
+    needsMonth: false,
+    allowsUserPick: false,
+    group: "roles",
+    needsReport: false,
+    resolve: async (ctx) => listActiveUsers(ctx, ["ADMIN"]),
+  },
+  certified_agents: {
+    key: "certified_agents",
+    label: "Certified agents (portal)",
+    description:
+      "Active portal Agent accounts linked to a Certified network agent.",
+    needsMonth: false,
+    allowsUserPick: false,
+    group: "roles",
+    needsReport: false,
+    resolve: async () => {
+      const users = await prisma.user.findMany({
+        where: {
+          status: "active",
+          role: "AGENT",
+          agentId: { not: null },
+          agent: { status: "Certified" },
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          workingDistrict: true,
+        },
+        orderBy: { name: "asc" },
+      });
+      return users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        workingDistrict: u.workingDistrict ?? undefined,
+        performance: undefined,
+      }));
+    },
+  },
   all_active_users: {
     key: "all_active_users",
     label: "All active staff",
