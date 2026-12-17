@@ -3,11 +3,13 @@ import { authenticate } from "../../middleware/authenticate.js";
 import { requireRoles, requireWrite } from "../../middleware/rbac.js";
 import {
   assignTc,
+  bulkCreatePortalAccounts,
   create,
   createPortalAccount,
   exportCsv,
   getById,
   getFilters,
+  getPerformance,
   list,
   pipeline,
   review,
@@ -49,6 +51,17 @@ agentsRouter.get(
 );
 agentsRouter.get("/", requireRoles(...AGENT_READERS), list);
 agentsRouter.get("/:id", requireRoles(...AGENT_READERS), getById);
+agentsRouter.get(
+  "/:id/performance",
+  requireRoles(
+    "ADMIN",
+    "OPERATIONS_MANAGER",
+    "MD_VIEWER",
+    "TERRITORY_COORDINATOR",
+    "IREMBO_PARTNER",
+  ),
+  getPerformance,
+);
 
 agentsRouter.post("/", requireWrite, requireRoles(...AGENT_WRITERS), create);
 agentsRouter.patch("/:id", requireWrite, requireRoles("ADMIN", "TERRITORY_COORDINATOR"), update);
@@ -65,6 +78,12 @@ agentsRouter.post(
   review,
 );
 agentsRouter.post("/:id/assign-tc", requireWrite, requireRoles("ADMIN"), assignTc);
+agentsRouter.post(
+  "/portal-accounts/bulk",
+  requireWrite,
+  requireRoles("ADMIN", "OPERATIONS_MANAGER"),
+  bulkCreatePortalAccounts,
+);
 agentsRouter.post(
   "/:id/portal-account",
   requireWrite,

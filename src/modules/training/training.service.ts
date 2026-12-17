@@ -488,6 +488,115 @@ export async function listMyAttendance(actor: AuthUser) {
   }));
 }
 
+export type AttendanceStatus = "attended" | "missed" | "open" | "upcoming";
+
+/** Pure status rule (dates are YYYY-MM-DD so string comparison is safe). */
+export function classifyAttendance(input: {
+  date: string;
+  today: string;
+  attendanceOpen: boolean;
+  attended: boolean;
+}): AttendanceStatus {
+  if (input.attended) return "attended";
+  if (input.date > input.today) return "upcoming";
+  if (input.date === input.today && input.attendanceOpen) return "open";
+  return "missed";
+}
+
+/**
+ * One agent's attendance across training sessions.
+ *
+ * Which sessions "count" for the agent:
+ *  - sessions held on/after the day the agent joined the network (an agent can't
+ *    miss a session that happened before they existed), plus
+ *  - any older session they are explicitly recorded at (e.g. Admin upload).
+ *
+ * Status per session:
+ *  - attended: recorded present
+ *  - upcoming: the session date is in the future
+ *  - open:     today's session while check-in is still open (not yet a miss)
+ *  - missed:   anything else
+ * The rate is attended / (attended + missed); upcoming and open sessions are
+ * excluded so an agent is never penalised for a session that hasn't closed.
+ */
+export async function attendanceSummaryForAgent(agent: {
+  id: string;
+  createdAt: Date;
+}) {
+  const joinedOn = new Date(`${ymd(agent.createdAt)}T00:00:00.000Z`);
+  const sessions = await prisma.trainingSession.findMany({
+    where: {
+      OR: [
+        { sessionDate: { gte: joinedOn } },
+        { attendance: { some: { agentId: agent.id, attended: true } } },
+      ],
+    },
+    orderBy: { sessionDate: "desc" },
+    take: 200,
+    select: {
+      id: true,
+      title: true,
+      sessionDate: true,
+      attendanceOpen: true,
+      attendance: {
+        where: { agentId: agent.id },
+        take: 1,
+        select: { id: true, attended: true, checkedInAt: true, followUpNote: true },
+      },
+    },
+  });
+
+  const today = ymd(new Date());
+  let attended = 0;
+  let missed = 0;
+  const items = sessions.map((session) => {
+    const mine = session.attendance[0];
+    const date = ymd(session.sessionDate);
+    const status = classifyAttendance({
+      date,
+      today,
+      attendanceOpen: session.attendanceOpen,
+      attended: Boolean(mine?.attended),
+    });
+
+    if (status === "attended") attended += 1;
+    if (status === "missed") missed += 1;
+
+    return {
+      sessionId: session.id,
+      title: session.title,
+      sessionDate: date,
+      status,
+      checkedInAt: mine?.checkedInAt?.toISOString(),
+      followUpNote: mine?.followUpNote ?? undefined,
+    };
+  });
+
+  const counted = attended + missed;
+  return {
+    summary: {
+      attended,
+      missed,
+      total: counted,
+      /** 0-100, one decimal; null when no session has closed yet. */
+      ratePercent:
+        counted === 0 ? null : Math.round((attended / counted) * 1000) / 10,
+    },
+    sessions: items,
+  };
+}
+
+/** Agent-portal view: the signed-in agent's own attendance record. */
+export async function getMyAttendanceSummary(actor: AuthUser) {
+  if (actor.role !== "AGENT" || !actor.agentId) throw errors.forbidden();
+  const agent = await prisma.agent.findUnique({
+    where: { id: actor.agentId },
+    select: { id: true, createdAt: true },
+  });
+  if (!agent) throw errors.notFound("Agent record not found");
+  return attendanceSummaryForAgent(agent);
+}
+
 export async function uploadAttendance(
   input: z.infer<typeof attendanceUploadSchema>,
   actor: AuthUser,

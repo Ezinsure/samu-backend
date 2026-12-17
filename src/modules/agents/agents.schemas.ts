@@ -111,6 +111,8 @@ export const agentListQuerySchema = z.object({
     .optional()
     .transform((v) => (v === undefined ? undefined : v === "true")),
   reviewStatus: z.enum(["pending_review", "accepted", "rejected"]).optional(),
+  /** "none" = no portal login yet (the "ready for an account" worklist). */
+  portalAccount: z.enum(["none", "has"]).optional(),
   sortBy: z.enum(["name", "lastVisit", "status"]).default("name"),
   sortDir: z.enum(["asc", "desc"]).default("asc"),
 });
@@ -154,6 +156,11 @@ export const pipelineActionSchema = z.object({
 export const reviewActionSchema = z.object({
   action: z.enum(["accept", "reject"]),
   notes: z.string().trim().max(2000).optional(),
+});
+
+/** Bulk "create portal accounts" — capped so one request stays quick. */
+export const bulkPortalAccountSchema = z.object({
+  agentIds: z.array(z.string().min(1)).min(1).max(50),
 });
 
 export const assignTcSchema = z.object({
