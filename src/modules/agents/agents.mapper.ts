@@ -6,6 +6,7 @@ import type {
   Prisma,
   ReviewStatus,
 } from "@prisma/client";
+import { REDACTED_LOCATION } from "../../lib/privacy.js";
 
 /** API-facing lifecycle status (Agent candidate → Irembo agent). */
 export type ApiAgentStatus =
@@ -175,6 +176,8 @@ export function toPublicAgent(
     nidNumber?: string | null;
     /** Present when the viewer is allowed to know recoverability. */
     nidFullAvailable?: boolean;
+    /** Irembo partners never receive the registered GPS point. */
+    hideLocation?: boolean;
   },
 ): PublicAgent {
   const status = statusToApi(agent.status);
@@ -213,11 +216,13 @@ export function toPublicAgent(
       cell: agent.geoCell,
       village: agent.geoVillage ?? undefined,
     },
-    registeredLocation: {
-      lat: agent.lat,
-      lng: agent.lng,
-      accuracyMeters: agent.accuracyMeters ?? undefined,
-    },
+    registeredLocation: extras?.hideLocation
+      ? { ...REDACTED_LOCATION }
+      : {
+          lat: agent.lat,
+          lng: agent.lng,
+          accuracyMeters: agent.accuracyMeters ?? undefined,
+        },
     tcUserId: agent.tcUserId ?? undefined,
     recruitedByUserId: agent.recruitedByUserId ?? undefined,
     examScore: agent.examScore ?? undefined,
