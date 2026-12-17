@@ -229,3 +229,19 @@ evaluationsRouter.post(
     }
   },
 );
+
+evaluationsRouter.post(
+  "/:id/reopen",
+  requireWrite,
+  requireRoles(...MANAGERS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const { id } = evaluationIdParamSchema.parse(req.params);
+      const data = await service.reopenCampaign(id, req.user);
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);

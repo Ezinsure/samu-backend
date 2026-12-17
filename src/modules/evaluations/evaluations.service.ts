@@ -437,6 +437,30 @@ export async function closeCampaign(id: string, actor: AuthUser) {
   return getCampaign(id, actor);
 }
 
+/** Re-activate a closed evaluation so agents can take it again. */
+export async function reopenCampaign(id: string, actor: AuthUser) {
+  if (!canManage(actor)) throw errors.forbidden();
+  const row = await loadCampaignOrThrow(id);
+  if (row.status !== "closed") {
+    throw errors.badRequest("Only closed evaluations can be activated again");
+  }
+
+  await prisma.evaluationCampaign.update({
+    where: { id },
+    data: { status: "open", closesAt: null },
+  });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "evaluation.reopened",
+    objectType: "EvaluationCampaign",
+    objectId: id,
+    summary: `${actor.name} re-activated evaluation "${row.title}"`,
+  });
+
+  return getCampaign(id, actor);
+}
+
 export async function getResults(
   id: string,
   actor: AuthUser,
