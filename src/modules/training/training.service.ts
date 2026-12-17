@@ -597,6 +597,94 @@ export async function getMyAttendanceSummary(actor: AuthUser) {
   return attendanceSummaryForAgent(agent);
 }
 
+/**
+ * Attendance rates for many agents in two queries (sessions + their check-ins).
+ * Same rules as {@link attendanceSummaryForAgent}; used by the partner report.
+ */
+export async function attendanceRatesForAgents(
+  agents: Array<{ id: string; createdAt: Date }>,
+): Promise<Map<string, { attended: number; missed: number; ratePercent: number | null }>> {
+  const result = new Map<
+    string,
+    { attended: number; missed: number; ratePercent: number | null }
+  >();
+  for (const agent of agents) {
+    result.set(agent.id, { attended: 0, missed: 0, ratePercent: null });
+  }
+  if (agents.length === 0) return result;
+
+  const agentIds = agents.map((a) => a.id);
+  const earliestJoin = agents.reduce(
+    (min, a) => (a.createdAt < min ? a.createdAt : min),
+    agents[0]!.createdAt,
+  );
+  const joinedFloor = new Date(`${ymd(earliestJoin)}T00:00:00.000Z`);
+
+  const sessions = await prisma.trainingSession.findMany({
+    where: {
+      OR: [
+        { sessionDate: { gte: joinedFloor } },
+        { attendance: { some: { agentId: { in: agentIds }, attended: true } } },
+      ],
+    },
+    orderBy: { sessionDate: "desc" },
+    take: 500,
+    select: {
+      id: true,
+      sessionDate: true,
+      attendanceOpen: true,
+    },
+  });
+  if (sessions.length === 0) return result;
+
+  const sessionIds = sessions.map((s) => s.id);
+  const checkIns = await prisma.trainingAttendance.findMany({
+    where: {
+      sessionId: { in: sessionIds },
+      agentId: { in: agentIds },
+      attended: true,
+    },
+    select: { sessionId: true, agentId: true },
+  });
+  const attendedSet = new Set(
+    checkIns.map((row) => `${row.agentId}:${row.sessionId}`),
+  );
+
+  const today = ymd(new Date());
+  const byAgentJoin = new Map(
+    agents.map((a) => [a.id, ymd(a.createdAt)] as const),
+  );
+
+  for (const agent of agents) {
+    let attended = 0;
+    let missed = 0;
+    const joinYmd = byAgentJoin.get(agent.id)!;
+    for (const session of sessions) {
+      const date = ymd(session.sessionDate);
+      // Skip sessions before the agent joined (unless they somehow checked in —
+      // covered by attendedSet below via classify).
+      const wasThere = attendedSet.has(`${agent.id}:${session.id}`);
+      if (!wasThere && date < joinYmd) continue;
+      const status = classifyAttendance({
+        date,
+        today,
+        attendanceOpen: session.attendanceOpen,
+        attended: wasThere,
+      });
+      if (status === "attended") attended += 1;
+      if (status === "missed") missed += 1;
+    }
+    const counted = attended + missed;
+    result.set(agent.id, {
+      attended,
+      missed,
+      ratePercent:
+        counted === 0 ? null : Math.round((attended / counted) * 1000) / 10,
+    });
+  }
+  return result;
+}
+
 export async function uploadAttendance(
   input: z.infer<typeof attendanceUploadSchema>,
   actor: AuthUser,

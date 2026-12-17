@@ -18,10 +18,14 @@ import type {
   AgentExportQuery,
   AgentInput,
   AgentListQuery,
+  PerformanceReportQuery,
   PipelineActionInput,
 } from "./agents.schemas.js";
 import { createUser } from "../users/users.service.js";
-import { attendanceSummaryForAgent } from "../training/training.service.js";
+import {
+  attendanceRatesForAgents,
+  attendanceSummaryForAgent,
+} from "../training/training.service.js";
 import { hidesLocationEvidence, redactVisitEvidence } from "../../lib/privacy.js";
 
 /** Roles that may see / export the full National ID. */
@@ -846,6 +850,348 @@ export async function getAgentPerformance(id: string, viewer: AuthUser) {
         submittedAt: s.submittedAt.toISOString(),
       })),
     },
+  };
+}
+
+const PERFORMANCE_REPORT_MAX = 5_000;
+
+export type AgentPerformanceRow = {
+  agentId: string;
+  code: string;
+  name: string;
+  status: string;
+  province: string;
+  district: string;
+  tcName: string;
+  clientsRegistered: number;
+  examScore: number | null;
+  visits: {
+    total: number;
+    confirmed: number;
+    disputed: number;
+    pending: number;
+    confirmationRatePercent: number | null;
+  };
+  attendanceRatePercent: number | null;
+  attendanceAttended: number;
+  attendanceMissed: number;
+  evaluationAveragePercent: number | null;
+  evaluationCount: number;
+};
+
+function nullsLastCompare(
+  a: number | null,
+  b: number | null,
+  dir: "asc" | "desc",
+): number {
+  if (a == null && b == null) return 0;
+  if (a == null) return 1;
+  if (b == null) return -1;
+  return dir === "asc" ? a - b : b - a;
+}
+
+async function loadPerformanceReport(
+  query: PerformanceReportQuery,
+  viewer: AuthUser,
+) {
+  if (!PERFORMANCE_ROLES.has(viewer.role)) throw errors.forbidden();
+
+  const where =
+    buildAgentWhere(
+      {
+        search: query.search,
+        province: query.province,
+        district: query.district,
+        status: query.status,
+        tcUserId: query.tcUserId,
+      },
+      viewer,
+    ) ?? {};
+
+  const agents = await prisma.agent.findMany({
+    where,
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      status: true,
+      geoProvince: true,
+      geoDistrict: true,
+      clientsRegistered: true,
+      examScore: true,
+      createdAt: true,
+      tcUser: { select: { name: true } },
+    },
+    orderBy: { name: "asc" },
+    take: PERFORMANCE_REPORT_MAX + 1,
+  });
+  const truncated = agents.length > PERFORMANCE_REPORT_MAX;
+  const slice = truncated ? agents.slice(0, PERFORMANCE_REPORT_MAX) : agents;
+  const rows = await buildPerformanceRows(slice, query.visitFrom, query.visitTo);
+
+  const sorted = [...rows].sort((a, b) => {
+    const dir = query.sortDir;
+    switch (query.sortBy) {
+      case "visits":
+        return nullsLastCompare(a.visits.total, b.visits.total, dir);
+      case "confirmationRate":
+        return nullsLastCompare(
+          a.visits.confirmationRatePercent,
+          b.visits.confirmationRatePercent,
+          dir,
+        );
+      case "attendanceRate":
+        return nullsLastCompare(
+          a.attendanceRatePercent,
+          b.attendanceRatePercent,
+          dir,
+        );
+      case "evalAverage":
+        return nullsLastCompare(
+          a.evaluationAveragePercent,
+          b.evaluationAveragePercent,
+          dir,
+        );
+      case "clients":
+        return nullsLastCompare(a.clientsRegistered, b.clientsRegistered, dir);
+      case "name":
+      default: {
+        const cmp = a.name.localeCompare(b.name);
+        return dir === "asc" ? cmp : -cmp;
+      }
+    }
+  });
+
+  const withConfirm = sorted.filter(
+    (r) => r.visits.confirmationRatePercent != null,
+  );
+  const withAttendance = sorted.filter((r) => r.attendanceRatePercent != null);
+  const withEval = sorted.filter((r) => r.evaluationAveragePercent != null);
+
+  const avg = (values: number[]) =>
+    values.length === 0
+      ? null
+      : Math.round(
+          (values.reduce((sum, v) => sum + v, 0) / values.length) * 10,
+        ) / 10;
+
+  return {
+    rows: sorted,
+    truncated,
+    summary: {
+      agentCount: sorted.length,
+      certifiedCount: sorted.filter((r) => r.status === "Certified").length,
+      totalVisits: sorted.reduce((sum, r) => sum + r.visits.total, 0),
+      totalClients: sorted.reduce((sum, r) => sum + r.clientsRegistered, 0),
+      averageConfirmationRatePercent: avg(
+        withConfirm.map((r) => r.visits.confirmationRatePercent!),
+      ),
+      averageAttendanceRatePercent: avg(
+        withAttendance.map((r) => r.attendanceRatePercent!),
+      ),
+      averageEvaluationPercent: avg(
+        withEval.map((r) => r.evaluationAveragePercent!),
+      ),
+      truncated,
+    },
+  };
+}
+
+/**
+ * Network performance table for Irembo / HO (and TCs for their own agents).
+ * No GPS or validation evidence. Visit metrics honour an optional date window.
+ */
+export async function getPerformanceReport(
+  query: PerformanceReportQuery,
+  viewer: AuthUser,
+) {
+  const loaded = await loadPerformanceReport(query, viewer);
+  const total = loaded.rows.length;
+  const start = (query.page - 1) * query.pageSize;
+  return {
+    summary: loaded.summary,
+    data: loaded.rows.slice(start, start + query.pageSize),
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
+  };
+}
+
+async function buildPerformanceRows(
+  agents: Array<{
+    id: string;
+    code: string;
+    name: string;
+    status: string;
+    geoProvince: string;
+    geoDistrict: string;
+    clientsRegistered: number;
+    examScore: number | null;
+    createdAt: Date;
+    tcUser: { name: string } | null;
+  }>,
+  visitFrom?: string,
+  visitTo?: string,
+): Promise<AgentPerformanceRow[]> {
+  if (agents.length === 0) return [];
+
+  const ids = agents.map((a) => a.id);
+  const visitWhere: Prisma.VisitWhereInput = {
+    agentId: { in: ids },
+  };
+  if (visitFrom || visitTo) {
+    visitWhere.startedAt = {
+      ...(visitFrom ? { gte: parseYmdStart(visitFrom) } : {}),
+      ...(visitTo ? { lt: parseYmdEndExclusive(visitTo) } : {}),
+    };
+  }
+
+  const [visitGroups, evalGroups, attendance] = await Promise.all([
+    prisma.visit.groupBy({
+      by: ["agentId", "confirmationStatus"],
+      where: visitWhere,
+      _count: { _all: true },
+    }),
+    prisma.evaluationSubmission.groupBy({
+      by: ["agentId"],
+      where: { agentId: { in: ids } },
+      _avg: { percent: true },
+      _count: { _all: true },
+    }),
+    attendanceRatesForAgents(
+      agents.map((a) => ({ id: a.id, createdAt: a.createdAt })),
+    ),
+  ]);
+
+  const visitsByAgent = new Map<
+    string,
+    { total: number; confirmed: number; disputed: number; pending: number }
+  >();
+  for (const id of ids) {
+    visitsByAgent.set(id, {
+      total: 0,
+      confirmed: 0,
+      disputed: 0,
+      pending: 0,
+    });
+  }
+  for (const g of visitGroups) {
+    const bucket = visitsByAgent.get(g.agentId);
+    if (!bucket) continue;
+    bucket.total += g._count._all;
+    if (g.confirmationStatus === "confirmed") bucket.confirmed += g._count._all;
+    else if (g.confirmationStatus === "disputed")
+      bucket.disputed += g._count._all;
+    else if (g.confirmationStatus === "pending") bucket.pending += g._count._all;
+  }
+
+  const evalByAgent = new Map(
+    evalGroups.map((g) => [
+      g.agentId,
+      {
+        average:
+          g._avg.percent == null
+            ? null
+            : Math.round(g._avg.percent * 10) / 10,
+        count: g._count._all,
+      },
+    ]),
+  );
+
+  return agents.map((agent) => {
+    const visits = visitsByAgent.get(agent.id)!;
+    const answered = visits.confirmed + visits.disputed;
+    const attendanceRow = attendance.get(agent.id)!;
+    const evalRow = evalByAgent.get(agent.id);
+    return {
+      agentId: agent.id,
+      code: agent.code,
+      name: agent.name,
+      status: agent.status,
+      province: agent.geoProvince,
+      district: agent.geoDistrict,
+      tcName: agent.tcUser?.name ?? "—",
+      clientsRegistered: agent.clientsRegistered,
+      examScore: agent.examScore ?? null,
+      visits: {
+        total: visits.total,
+        confirmed: visits.confirmed,
+        disputed: visits.disputed,
+        pending: visits.pending,
+        confirmationRatePercent:
+          answered === 0
+            ? null
+            : Math.round((visits.confirmed / answered) * 1000) / 10,
+      },
+      attendanceRatePercent: attendanceRow.ratePercent,
+      attendanceAttended: attendanceRow.attended,
+      attendanceMissed: attendanceRow.missed,
+      evaluationAveragePercent: evalRow?.average ?? null,
+      evaluationCount: evalRow?.count ?? 0,
+    };
+  });
+}
+
+/** CSV of the performance report (same filters, every loaded row). */
+export async function exportPerformanceReportCsv(
+  query: PerformanceReportQuery,
+  viewer: AuthUser,
+): Promise<{ filename: string; csv: string; truncated: boolean }> {
+  const loaded = await loadPerformanceReport(query, viewer);
+
+  const header = [
+    "code",
+    "name",
+    "status",
+    "province",
+    "district",
+    "tcName",
+    "clientsRegistered",
+    "examScore",
+    "visitsTotal",
+    "visitsConfirmed",
+    "visitsDisputed",
+    "visitsPending",
+    "confirmationRatePercent",
+    "attendanceRatePercent",
+    "attendanceAttended",
+    "attendanceMissed",
+    "evaluationAveragePercent",
+    "evaluationCount",
+  ].join(",");
+
+  const lines = loaded.rows.map((row) =>
+    [
+      csvEscape(row.code),
+      csvEscape(row.name),
+      csvEscape(row.status),
+      csvEscape(row.province),
+      csvEscape(row.district),
+      csvEscape(row.tcName),
+      row.clientsRegistered,
+      row.examScore ?? "",
+      row.visits.total,
+      row.visits.confirmed,
+      row.visits.disputed,
+      row.visits.pending,
+      row.visits.confirmationRatePercent ?? "",
+      row.attendanceRatePercent ?? "",
+      row.attendanceAttended,
+      row.attendanceMissed,
+      row.evaluationAveragePercent ?? "",
+      row.evaluationCount,
+    ].join(","),
+  );
+
+  const from = query.visitFrom ?? "all";
+  const to = query.visitTo ?? "all";
+  return {
+    filename: `agent-performance-${from}_to_${to}.csv`,
+    csv: [header, ...lines].join("\n"),
+    truncated: loaded.truncated,
   };
 }
 

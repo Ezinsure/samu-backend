@@ -7,6 +7,7 @@ import {
   agentListQuerySchema,
   assignTcSchema,
   bulkPortalAccountSchema,
+  performanceReportQuerySchema,
   pipelineActionSchema,
   reviewActionSchema,
 } from "./agents.schemas.js";
@@ -124,6 +125,42 @@ export const assignTc: RequestHandler = async (req, res, next) => {
       req.user,
     );
     res.json({ data: { agent } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /api/v1/agents/performance-report — network KPIs + per-agent table. */
+export const performanceReport: RequestHandler = async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const query = performanceReportQuerySchema.parse(req.query);
+    const result = await agentsService.getPerformanceReport(query, req.user);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /api/v1/agents/performance-report.csv */
+export const exportPerformanceReport: RequestHandler = async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const query = performanceReportQuerySchema.parse(req.query);
+    const result = await agentsService.exportPerformanceReportCsv(
+      query,
+      req.user,
+    );
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${result.filename}"`,
+    );
+    if (result.truncated) {
+      res.setHeader("X-Export-Truncated", "true");
+    }
+    res.send(result.csv);
   } catch (error) {
     next(error);
   }
