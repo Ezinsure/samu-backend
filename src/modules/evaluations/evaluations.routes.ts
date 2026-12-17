@@ -5,6 +5,7 @@ import { errors } from "../../lib/errors.js";
 import {
   createEvaluationSchema,
   evaluationIdParamSchema,
+  evaluationResultsQuerySchema,
   listEvaluationsQuerySchema,
   submitEvaluationSchema,
   updateEvaluationSchema,
@@ -89,8 +90,8 @@ evaluationsRouter.get(
     try {
       if (!req.user) throw errors.unauthorized();
       const query = listEvaluationsQuerySchema.parse(req.query);
-      const data = await service.listCampaigns(query, req.user);
-      res.json({ data });
+      const result = await service.listCampaigns(query, req.user);
+      res.json({ data: result.data, meta: result.meta });
     } catch (error) {
       next(error);
     }
@@ -156,7 +157,8 @@ evaluationsRouter.get(
     try {
       if (!req.user) throw errors.unauthorized();
       const { id } = evaluationIdParamSchema.parse(req.params);
-      const data = await service.getResults(id, req.user);
+      const query = evaluationResultsQuerySchema.parse(req.query);
+      const data = await service.getResults(id, req.user, query);
       res.json({ data });
     } catch (error) {
       next(error);

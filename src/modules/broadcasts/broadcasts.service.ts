@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env.js";
+import { writeAuditLog } from "../../lib/audit.js";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 import {
@@ -632,6 +633,15 @@ export async function createBroadcast(
       createdBy: { select: { id: true, name: true, email: true } },
     },
   });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "broadcast.created",
+    objectType: "BroadcastCampaign",
+    objectId: campaign.id,
+    summary: `${actor.name} queued broadcast "${full.subject}" to ${full.totalRecipients} recipients`,
+  });
+
   return toPublicCampaign(full);
 }
 

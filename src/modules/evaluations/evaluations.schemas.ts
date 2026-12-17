@@ -7,6 +7,14 @@ export const evaluationIdParamSchema = z.object({
 
 export const listEvaluationsQuerySchema = z.object({
   status: z.enum(["draft", "open", "closed"]).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+export const evaluationResultsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  /** UI pages stay small; CSV export may request up to 5,000. */
+  pageSize: z.coerce.number().int().min(1).max(5_000).default(50),
 });
 
 export const createEvaluationSchema = z
@@ -56,4 +64,5 @@ export const submitEvaluationSchema = z.object({
 export type CreateEvaluationInput = z.infer<typeof createEvaluationSchema>;
 export type UpdateEvaluationInput = z.infer<typeof updateEvaluationSchema>;
 export type ListEvaluationsQuery = z.infer<typeof listEvaluationsQuerySchema>;
+export type EvaluationResultsQuery = z.infer<typeof evaluationResultsQuerySchema>;
 export type SubmitEvaluationInput = z.infer<typeof submitEvaluationSchema>;

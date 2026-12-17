@@ -20,6 +20,11 @@ export const createSessionSchema = z.object({
   sessionDate: z.string().regex(YMD),
 });
 
+export const listSessionsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+});
+
 export const updateSessionSchema = z
   .object({
     title: z.string().trim().min(2).max(200).optional(),
@@ -139,17 +144,22 @@ export async function createSession(
 }
 
 /**
- * All sessions with attendance stats. Rates are computed against the agents
+ * Sessions with attendance stats. Rates are computed against the agents
  * the viewer is accountable for (a TC's own agents; everyone for others).
  */
-export async function listSessions(actor: AuthUser) {
+export async function listSessions(
+  actor: AuthUser,
+  query: z.infer<typeof listSessionsQuerySchema> = { page: 1, pageSize: 50 },
+) {
   assertCanRead(actor);
 
   const agentScope = scopedAgentWhere(actor);
-  const [rows, expectedAgents, attendedByAgents] = await Promise.all([
+  const [total, rows, expectedAgents, attendedByAgents] = await Promise.all([
+    prisma.trainingSession.count(),
     prisma.trainingSession.findMany({
       orderBy: { sessionDate: "desc" },
-      take: 200,
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
       include: {
         uploadedBy: { select: { name: true } },
         _count: { select: { attendance: true } },
@@ -167,19 +177,27 @@ export async function listSessions(actor: AuthUser) {
     attendedByAgents.map((g) => [g.sessionId, g._count._all]),
   );
 
-  return rows.map((row) => {
-    const attendedAgents = attendedMap.get(row.id) ?? 0;
-    return {
-      ...toPublicSession(row, actor),
-      attendanceCount: row._count.attendance,
-      attendedAgents,
-      expectedAgents,
-      attendanceRate:
-        expectedAgents === 0
-          ? null
-          : Math.round((attendedAgents / expectedAgents) * 1000) / 10,
-    };
-  });
+  return {
+    data: rows.map((row) => {
+      const attendedAgents = attendedMap.get(row.id) ?? 0;
+      return {
+        ...toPublicSession(row, actor),
+        attendanceCount: row._count.attendance,
+        attendedAgents,
+        expectedAgents,
+        attendanceRate:
+          expectedAgents === 0
+            ? null
+            : Math.round((attendedAgents / expectedAgents) * 1000) / 10,
+      };
+    }),
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
+  };
 }
 
 export async function getSessionByToken(token: string, actor: AuthUser) {
