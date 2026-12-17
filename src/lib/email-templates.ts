@@ -637,6 +637,51 @@ type StockDigestEmailInput = {
   summaryRows: Array<{ label: string; value: string }>;
 };
 
+type VisitConfirmationEmailInput = {
+  to: string;
+  agentName: string;
+  tcName: string;
+  purpose: string;
+  visitedAt: string;
+  confirmUrl: string;
+};
+
+/** Ask an agent to sign in and confirm a recently captured field visit. */
+export function visitConfirmationEmail(
+  input: VisitConfirmationEmailInput,
+): MailMessage {
+  const name = escapeHtml(input.agentName);
+  const text = [
+    `Hello ${input.agentName},`,
+    "",
+    `${input.tcName} recorded a field visit (${input.purpose}) on ${input.visitedAt}.`,
+    "",
+    "Please sign in to SAMU and confirm whether this visit took place as recorded.",
+    "",
+    `Confirm visit: ${input.confirmUrl}`,
+    "",
+    "If you did not receive this visit, use Dispute on the same page.",
+    "",
+    `— ${BRAND.company} / ${BRAND.product}`,
+  ].join("\n");
+
+  const bodyHtml = `
+<p style="margin:0 0 12px;font-size:15px;line-height:1.6">Hello ${name},</p>
+<p style="margin:0 0 16px;font-size:15px;line-height:1.6">${escapeHtml(input.tcName)} recorded a field visit (<strong>${escapeHtml(input.purpose)}</strong>) on ${escapeHtml(input.visitedAt)}.</p>
+<p style="margin:0 0 20px;font-size:15px;line-height:1.6">Please sign in to SAMU and confirm whether this visit took place as recorded.</p>
+${emailCtaButton(input.confirmUrl, "Confirm visit in SAMU")}
+<p style="margin:0;font-size:13px;line-height:1.5;color:${BRAND.muted}">If you did not receive this visit, open the same page and choose <strong>Dispute</strong>.</p>`;
+
+  return brandedMail({
+    to: input.to,
+    subject: `Please confirm your field visit — ${input.purpose}`,
+    text,
+    bodyHtml,
+    preheader: "Confirm your recent Solektra field visit",
+    eyebrow: "Visit confirmation",
+  });
+}
+
 /** Admin stock health digest. */
 export function stockDigestEmail(input: StockDigestEmailInput): MailMessage {
   const bodyHtml = `
