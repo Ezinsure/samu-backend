@@ -20,6 +20,7 @@ import type {
   AgentListQuery,
   PipelineActionInput,
 } from "./agents.schemas.js";
+import { createUser } from "../users/users.service.js";
 
 /** Roles that may see / export the full National ID. */
 function canViewFullNid(
@@ -478,6 +479,11 @@ export async function getAgentDetail(id: string, viewer: AuthUser) {
   }
   assertCanViewAgent(agent, viewer);
 
+  const portalUser = await prisma.user.findFirst({
+    where: { agentId: id },
+    select: { id: true, email: true, status: true, name: true },
+  });
+
   const recentVisits = await prisma.visit.findMany({
     where: { agentId: id },
     include: {
@@ -494,6 +500,14 @@ export async function getAgentDetail(id: string, viewer: AuthUser) {
       recruitedByName: agent.recruitedBy?.name,
       ...nidExtrasForViewer(agent, viewer),
     }),
+    portalAccount: portalUser
+      ? {
+          id: portalUser.id,
+          email: portalUser.email,
+          name: portalUser.name,
+          status: portalUser.status,
+        }
+      : null,
     visits: recentVisits.map((visit) => ({
       id: visit.id,
       agentId: visit.agentId,
@@ -539,6 +553,70 @@ export async function getAgentDetail(id: string, viewer: AuthUser) {
     })),
     tcName: agent.tcUser?.name,
   };
+}
+
+/**
+ * One-click AGENT portal login for a certified network agent.
+ * Sends the set-password invite to the agent's email.
+ */
+export async function createPortalAccount(
+  agentId: string,
+  actor: AuthUser,
+  meta?: { ip?: string; userAgent?: string },
+) {
+  if (actor.role !== "ADMIN" && actor.role !== "OPERATIONS_MANAGER") {
+    throw errors.forbidden("Only Admin or Ops can create agent portal accounts");
+  }
+
+  const agent = await prisma.agent.findUnique({ where: { id: agentId } });
+  if (!agent) throw errors.notFound("Agent not found");
+  if (agent.status !== "Certified") {
+    throw errors.badRequest(
+      "Portal accounts can only be created for certified agents",
+    );
+  }
+  const email = agent.email?.trim().toLowerCase();
+  if (!email) {
+    throw errors.badRequest(
+      "Add an email on the agent record before creating a portal account",
+    );
+  }
+
+  const existing = await prisma.user.findFirst({
+    where: { agentId },
+    select: { id: true, email: true },
+  });
+  if (existing) {
+    throw errors.conflict(
+      `This agent already has a portal account (${existing.email})`,
+    );
+  }
+
+  const result = await createUser(
+    {
+      email,
+      name: agent.name,
+      phone: agent.phone,
+      role: "AGENT",
+      agentId: agent.id,
+      workingProvince: agent.geoProvince,
+      workingDistrict: agent.geoDistrict,
+    },
+    actor,
+    meta,
+  );
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "agent.portal_account",
+    objectType: "agent",
+    objectId: agent.id,
+    summary: `${actor.name} created AGENT portal account for ${agent.code} (${email}).`,
+    ip: meta?.ip,
+    userAgent: meta?.userAgent,
+  });
+
+  return result;
 }
 
 export async function createAgent(

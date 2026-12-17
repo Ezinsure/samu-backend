@@ -4,6 +4,7 @@ import { requireRoles, requireWrite } from "../../middleware/rbac.js";
 import {
   assignTc,
   create,
+  createPortalAccount,
   exportCsv,
   getById,
   getFilters,
@@ -64,3 +65,9 @@ agentsRouter.post(
   review,
 );
 agentsRouter.post("/:id/assign-tc", requireWrite, requireRoles("ADMIN"), assignTc);
+agentsRouter.post(
+  "/:id/portal-account",
+  requireWrite,
+  requireRoles("ADMIN", "OPERATIONS_MANAGER"),
+  createPortalAccount,
+);
