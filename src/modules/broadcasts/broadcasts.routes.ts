@@ -1,4 +1,5 @@
 import { Router } from "express";
+import multer from "multer";
 import { authenticate } from "../../middleware/authenticate.js";
 import { requireRoles, requireWrite } from "../../middleware/rbac.js";
 import { errors } from "../../lib/errors.js";
@@ -16,6 +17,24 @@ const BROADCAST_ROLES = [
   "OPERATIONS_MANAGER",
   "IREMBO_PARTNER",
 ] as const;
+
+const attachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = new Set([
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ]);
+    if (allowed.has(file.mimetype)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error("Only PDF or image files (JPEG, PNG, WebP) are allowed"));
+  },
+});
 
 export const broadcastsRouter = Router();
 broadcastsRouter.use(authenticate);
@@ -85,6 +104,24 @@ broadcastsRouter.post(
       const body = previewBroadcastSchema.parse(req.body);
       const data = await service.previewBroadcast(body, req.user);
       res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+broadcastsRouter.post(
+  "/attachments",
+  requireWrite,
+  requireRoles(...BROADCAST_ROLES),
+  attachmentUpload.single("file"),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const file = req.file;
+      if (!file) throw errors.badRequest("file is required");
+      const data = await service.uploadAttachment(file, req.user);
+      res.status(201).json({ data });
     } catch (error) {
       next(error);
     }

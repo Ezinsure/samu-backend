@@ -1,11 +1,18 @@
 import { env } from "../config/env.js";
 import { logger } from "./logger.js";
 
+export type MailAttachment = {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+};
+
 export type MailMessage = {
   to: string;
   subject: string;
   text: string;
   html: string;
+  attachments?: MailAttachment[];
 };
 
 /** Result of a send attempt; `delivered` is false when no provider is configured. */
@@ -37,6 +44,15 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     return { delivered: false };
   }
 
+  const attachments =
+    message.attachments && message.attachments.length > 0
+      ? message.attachments.map((a) => ({
+          filename: a.filename,
+          content: a.content.toString("base64"),
+          ...(a.contentType ? { content_type: a.contentType } : {}),
+        }))
+      : undefined;
+
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -49,6 +65,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
       subject: message.subject,
       text: message.text,
       html: message.html,
+      ...(attachments ? { attachments } : {}),
     }),
   });
 
