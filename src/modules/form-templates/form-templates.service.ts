@@ -272,9 +272,23 @@ type TabQuestion = {
   options?: string[];
   sortOrder?: number;
   correctOption?: string;
+  correctOptions?: string[];
+  points?: number;
 };
 
-/** Grade auto-scorable answers (MC / radio / yes_no with correctOption). */
+/** Order-insensitive equality for multi-answer grading. */
+function sameSet(a: string[], b: string[]) {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every((v) => set.has(v)) && set.size === new Set(b).size;
+}
+
+/**
+ * Grade auto-scorable answers. Each graded question is worth `points`
+ * (default 1). Multi-answer questions need the exact set of correct answers
+ * (no partial credit, so guessing "select all" cannot score).
+ * Questions without an answer key (free text, or no key set) are not graded.
+ */
 export function gradeAnswers(
   tabsJson: Prisma.JsonValue,
   answers: Record<string, unknown>,
@@ -285,23 +299,37 @@ export function gradeAnswers(
 
   for (const tab of tabs) {
     for (const q of tab.questions ?? []) {
-      const key = q.correctOption?.trim();
-      if (!key) continue;
-      if (
-        q.type !== "single_select" &&
-        q.type !== "radio" &&
-        q.type !== "yes_no"
-      ) {
-        continue;
-      }
-      scoreTotal += 1;
+      const points = q.points ?? 1;
       const value = answers[q.id];
+
       if (q.type === "yes_no") {
-        const expected = key.toLowerCase() === "yes";
-        if (value === expected) scoreCorrect += 1;
+        const key = q.correctOption?.trim().toLowerCase();
+        if (!key) continue;
+        scoreTotal += points;
+        if (value === (key === "yes")) scoreCorrect += points;
         continue;
       }
-      if (typeof value === "string" && value === key) scoreCorrect += 1;
+
+      if (q.type === "single_select" || q.type === "radio") {
+        const key = q.correctOption?.trim();
+        if (!key) continue;
+        scoreTotal += points;
+        if (typeof value === "string" && value === key) scoreCorrect += points;
+        continue;
+      }
+
+      if (q.type === "multi_select" || q.type === "checkbox") {
+        const keys = q.correctOptions?.length
+          ? q.correctOptions
+          : q.correctOption
+            ? [q.correctOption]
+            : [];
+        if (keys.length === 0) continue;
+        scoreTotal += points;
+        if (Array.isArray(value) && sameSet(value.map(String), keys)) {
+          scoreCorrect += points;
+        }
+      }
     }
   }
 
@@ -315,12 +343,11 @@ export function stripCorrectOptions(tabsJson: Prisma.JsonValue): TabDef[] {
   return parseTabs(tabsJson).map((tab) => ({
     ...tab,
     questions: (tab.questions ?? []).map((q) => {
-      const { correctOption: _omit, ...rest } = q;
+      const { correctOption: _a, correctOptions: _b, ...rest } = q;
       return rest;
     }),
   }));
 }
-
 type TabDef = {
   id: string;
   title: string;
@@ -352,6 +379,52 @@ export function assertAnswersComplete(
         throw errors.badRequest(
           `Answer required: ${q.label || q.id} (${tab.title})`,
         );
+      }
+    }
+  }
+}
+
+/**
+ * Reject answers that cannot belong to the question (e.g. an option that
+ * does not exist, or oversized text). Complements `assertAnswersComplete`;
+ * used for evaluations where the answer key makes tampering worthwhile.
+ */
+export function assertAnswersValid(
+  tabsJson: Prisma.JsonValue,
+  answers: Record<string, unknown>,
+) {
+  for (const tab of parseTabs(tabsJson)) {
+    for (const q of tab.questions ?? []) {
+      const value = answers[q.id];
+      if (value === undefined || value === null || value === "") continue;
+      const fail = () =>
+        errors.badRequest(`Invalid answer: ${q.label || q.id} (${tab.title})`);
+      const options = q.options ?? [];
+
+      switch (q.type) {
+        case "single_select":
+        case "radio":
+          if (typeof value !== "string" || !options.includes(value)) throw fail();
+          break;
+        case "multi_select":
+        case "checkbox":
+          if (
+            !Array.isArray(value) ||
+            value.some((v) => typeof v !== "string" || !options.includes(v)) ||
+            new Set(value).size !== value.length
+          ) {
+            throw fail();
+          }
+          break;
+        case "yes_no":
+          if (typeof value !== "boolean") throw fail();
+          break;
+        case "short_text":
+          if (typeof value !== "string" || value.length > 500) throw fail();
+          break;
+        case "long_text":
+          if (typeof value !== "string" || value.length > 5000) throw fail();
+          break;
       }
     }
   }

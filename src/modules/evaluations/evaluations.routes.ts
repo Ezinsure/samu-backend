@@ -114,6 +114,42 @@ evaluationsRouter.post(
 );
 
 evaluationsRouter.get(
+  "/:id/results.csv",
+  requireRoles(...READERS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const { id } = evaluationIdParamSchema.parse(req.params);
+      const result = await service.exportResultsCsv(id, req.user);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${result.filename}"`,
+      );
+      res.send(result.csv);
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+evaluationsRouter.post(
+  "/:id/duplicate",
+  requireWrite,
+  requireRoles(...MANAGERS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const { id } = evaluationIdParamSchema.parse(req.params);
+      const data = await service.duplicateCampaign(id, req.user);
+      res.status(201).json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+evaluationsRouter.get(
   "/:id/results",
   requireRoles(...READERS),
   async (req, res, next) => {
