@@ -123,3 +123,15 @@ export const agentConfirm: RequestHandler = async (req, res, next) => {
     next(error);
   }
 };
+
+/** POST /api/v1/visits/:id/resend-confirmation — Admin/Ops/owning TC. */
+export const resendConfirmation: RequestHandler = async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const { id } = visitIdParamSchema.parse(req.params);
+    const data = await visitsService.resendVisitConfirmation(id, req.user);
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+};
