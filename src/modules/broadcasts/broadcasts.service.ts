@@ -33,7 +33,11 @@ import type {
   PreviewBroadcastInput,
   ResolveAudienceInput,
 } from "./broadcasts.schemas.js";
-import { AUDIENCE_PRESET_KEYS } from "./broadcasts.schemas.js";
+import {
+  AUDIENCE_PRESET_KEYS,
+  IREMBO_AUDIENCE_PRESET_KEYS,
+  IREMBO_TEMPLATE_KEYS,
+} from "./broadcasts.schemas.js";
 
 const BATCH_SIZE = 25;
 const MAX_BROADCAST_ATTACHMENTS = 5;
@@ -221,11 +225,14 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
     description:
       "Start from an empty draft. Insert placeholders as needed, then choose any audience.",
     category: "general",
-    suggestedAudience: "selected_users",
+    suggestedAudience: "active_admins",
     subject: "Hello {user_name}",
     body: ["Hello {user_name},", "", ""].join("\n"),
   },
 ];
+
+const IREMBO_AUDIENCE_PRESET_SET = new Set<string>(IREMBO_AUDIENCE_PRESET_KEYS);
+const IREMBO_TEMPLATE_SET = new Set<string>(IREMBO_TEMPLATE_KEYS);
 
 function formatMonthLabel(month: string): string {
   const [yRaw, mRaw] = month.split("-");
@@ -299,6 +306,26 @@ const ROLE_LABELS: Record<string, string> = {
 function assertBroadcastAccess(actor: AuthUser) {
   if (!isHoStaff(actor.role) && !isIremboPartner(actor.role)) {
     throw errors.forbidden();
+  }
+}
+
+function assertIremboBroadcastGuardrails(
+  actor: AuthUser,
+  opts: { audiencePreset?: string; templateKey?: string },
+) {
+  if (!isIremboPartner(actor.role)) return;
+  if (
+    opts.audiencePreset &&
+    !IREMBO_AUDIENCE_PRESET_SET.has(opts.audiencePreset)
+  ) {
+    throw errors.forbidden(
+      "Irembo partners may only message active Admins or certified agents",
+    );
+  }
+  if (opts.templateKey && !IREMBO_TEMPLATE_SET.has(opts.templateKey)) {
+    throw errors.forbidden(
+      "Irembo partners may only use the blank custom email template",
+    );
   }
 }
 
@@ -547,14 +574,25 @@ export async function uploadAttachment(
   return toPublicAttachment(row);
 }
 
-export function getBroadcastMeta() {
+export function getBroadcastMeta(actor?: AuthUser) {
+  const irembo = actor ? isIremboPartner(actor.role) : false;
+  const templates = irembo
+    ? BROADCAST_TEMPLATES.filter((t) => IREMBO_TEMPLATE_SET.has(t.key))
+    : BROADCAST_TEMPLATES;
+  const audiencePresets = irembo
+    ? listAudiencePresetMeta().filter((p) =>
+        IREMBO_AUDIENCE_PRESET_SET.has(p.key),
+      )
+    : listAudiencePresetMeta();
   const defaultTemplate =
-    BROADCAST_TEMPLATES.find((t) => t.key === "monthly_coa_performance") ??
-    BROADCAST_TEMPLATES[0]!;
+    (irembo
+      ? templates.find((t) => t.key === "blank_custom")
+      : templates.find((t) => t.key === "monthly_coa_performance")) ??
+    templates[0]!;
   return {
     placeholders: BROADCAST_PLACEHOLDERS,
-    audiencePresets: listAudiencePresetMeta(),
-    templates: BROADCAST_TEMPLATES,
+    audiencePresets,
+    templates,
     defaultTemplateKey: defaultTemplate.key,
     /** @deprecated prefer templates[] — kept for older clients */
     defaultSubject: defaultTemplate.subject,
@@ -574,6 +612,9 @@ export async function resolveAudience(
   actor: AuthUser,
 ) {
   assertBroadcastAccess(actor);
+  assertIremboBroadcastGuardrails(actor, {
+    audiencePreset: input.audienceFilter.preset,
+  });
   const recipients = await resolveRecipients(
     actor,
     periodFromInput(input),
@@ -597,8 +638,11 @@ export async function previewBroadcast(
 ) {
   assertBroadcastAccess(actor);
   const filter: AudienceFilterInput = input.audienceFilter ?? {
-    preset: "active_coas",
+    preset: isIremboPartner(actor.role) ? "active_admins" : "active_coas",
   };
+  assertIremboBroadcastGuardrails(actor, {
+    audiencePreset: filter.preset,
+  });
   const recipients = await resolveRecipients(
     actor,
     periodFromInput(input),
@@ -643,6 +687,11 @@ export async function createBroadcast(
   actor: AuthUser,
 ) {
   assertBroadcastAccess(actor);
+  const templateKey = input.templateKey ?? "monthly_coa_performance";
+  assertIremboBroadcastGuardrails(actor, {
+    audiencePreset: input.audienceFilter.preset,
+    templateKey,
+  });
   const period = periodFromInput(input);
   const recipients = await resolveRecipients(
     actor,
@@ -681,7 +730,7 @@ export async function createBroadcast(
         createdByUserId: actor.id,
         subject: input.subject.trim(),
         bodyTemplate: input.bodyTemplate.trim(),
-        templateKey: input.templateKey ?? "monthly_coa_performance",
+        templateKey,
         audienceFilter: input.audienceFilter as Prisma.InputJsonValue,
         month: period.month,
         periodType: period.periodType,
