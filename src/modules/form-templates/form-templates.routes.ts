@@ -127,6 +127,22 @@ formTemplatesRouter.post(
 );
 
 formTemplatesRouter.post(
+  "/:id/archive",
+  requireWrite,
+  requireRoles(...MANAGERS),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const { id } = formTemplateIdParamSchema.parse(req.params);
+      const data = await service.archiveTemplate(id, req.user);
+      res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+formTemplatesRouter.post(
   "/responses",
   requireWrite,
   requireRoles(...RESPONDERS),
