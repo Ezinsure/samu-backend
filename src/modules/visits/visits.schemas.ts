@@ -118,6 +118,12 @@ export const visitPatchSchema = z.object({
   supportNeeded: z.string().trim().max(2000).optional(),
 });
 
+/** Agent portal: confirm or dispute a pending visit. */
+export const visitAgentConfirmSchema = z.object({
+  decision: z.enum(["confirmed", "disputed"]),
+});
+
 export type VisitCreateInput = z.infer<typeof visitCreateSchema>;
 export type VisitListQuery = z.infer<typeof visitListQuerySchema>;
 export type VisitPatchInput = z.infer<typeof visitPatchSchema>;
+export type VisitAgentConfirmInput = z.infer<typeof visitAgentConfirmSchema>;

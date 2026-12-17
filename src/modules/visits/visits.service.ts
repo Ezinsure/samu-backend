@@ -5,10 +5,13 @@ import type {
   VisitPhoto,
   VisitValidation,
 } from "@prisma/client";
+import { env } from "../../config/env.js";
 import { writeAuditLog } from "../../lib/audit.js";
+import { visitConfirmationEmail } from "../../lib/email-templates.js";
 import { errors } from "../../lib/errors.js";
 import { distanceMeters, evaluateGpsValidation } from "../../lib/gps.js";
 import { logger } from "../../lib/logger.js";
+import { sendMail } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { getGpsThresholdMeters } from "../../lib/settings.js";
 import { getSignedPhotoUrl, uploadVisitPhoto } from "../../lib/storage.js";
@@ -20,6 +23,7 @@ import {
   submitResponse,
 } from "../form-templates/form-templates.service.js";
 import type {
+  VisitAgentConfirmInput,
   VisitCreateInput,
   VisitListQuery,
   VisitPatchInput,
@@ -571,7 +575,141 @@ export async function createVisit(
     summary: `Visit ${visit.id} created for agent ${agent.id} (${visit.validation}, ${distance}m / ${threshold}m).`,
   });
 
+  await queueVisitConfirmationEmail({
+    visitId: visit.id,
+    agentId: agent.id,
+    agentName: agent.name,
+    agentEmail: agent.email,
+    purpose: visit.purpose,
+    startedAt: visit.startedAt,
+    tcName: visit.tcUser?.name ?? "Your territory coordinator",
+  });
+
   return toPublicVisit(visit);
+}
+
+/**
+ * Email the agent (portal user email preferred) asking them to confirm the visit.
+ * Marks delivery_failed when no usable email exists.
+ */
+async function queueVisitConfirmationEmail(input: {
+  visitId: string;
+  agentId: string;
+  agentName: string;
+  agentEmail: string | null;
+  purpose: string;
+  startedAt: Date;
+  tcName: string;
+}) {
+  const portalUser = await prisma.user.findFirst({
+    where: { agentId: input.agentId, status: "active" },
+    select: { email: true, name: true },
+  });
+  const to = (portalUser?.email ?? input.agentEmail)?.trim();
+  if (!to) {
+    await prisma.visit.update({
+      where: { id: input.visitId },
+      data: { confirmationStatus: "delivery_failed" },
+    });
+    logger.warn(
+      { visitId: input.visitId, agentId: input.agentId },
+      "Visit confirmation email skipped — agent has no email",
+    );
+    return;
+  }
+
+  const confirmUrl = `${env.FRONTEND_ORIGIN.replace(/\/$/, "")}/agent/visits`;
+  const visitedAt = input.startedAt.toLocaleString("en-GB", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+
+  try {
+    const mail = visitConfirmationEmail({
+      to,
+      agentName: portalUser?.name ?? input.agentName,
+      tcName: input.tcName,
+      purpose: input.purpose,
+      visitedAt,
+      confirmUrl,
+    });
+    const result = await sendMail(mail);
+    if (!result.delivered) {
+      // Provider unset: keep pending so agents can still confirm after login.
+      logger.info(
+        { visitId: input.visitId, to },
+        "Visit confirmation email logged (provider not configured)",
+      );
+    }
+  } catch (err) {
+    await prisma.visit.update({
+      where: { id: input.visitId },
+      data: { confirmationStatus: "delivery_failed" },
+    });
+    logger.warn(
+      { err, visitId: input.visitId, to },
+      "Visit confirmation email failed",
+    );
+  }
+}
+
+/** Visits for the signed-in agent's network record (portal confirm/dispute). */
+export async function listMyVisits(viewer: AuthUser): Promise<PublicVisit[]> {
+  if (viewer.role !== "AGENT" || !viewer.agentId) {
+    throw errors.forbidden();
+  }
+  const rows = await prisma.visit.findMany({
+    where: { agentId: viewer.agentId },
+    include: {
+      photos: true,
+      agent: { select: { name: true, code: true, geoDistrict: true } },
+      tcUser: { select: { name: true } },
+    },
+    orderBy: { startedAt: "desc" },
+    take: 50,
+  });
+  return rows.map((row) => toPublicVisit(row, undefined, viewer));
+}
+
+/** Agent confirms or disputes a pending visit on their own record. */
+export async function agentRespondToVisit(
+  id: string,
+  input: VisitAgentConfirmInput,
+  viewer: AuthUser,
+): Promise<PublicVisit> {
+  if (viewer.role !== "AGENT" || !viewer.agentId) {
+    throw errors.forbidden();
+  }
+
+  const existing = await prisma.visit.findUnique({ where: { id } });
+  if (!existing) throw errors.notFound("Visit not found");
+  if (existing.agentId !== viewer.agentId) throw errors.forbidden();
+  if (
+    existing.confirmationStatus !== "pending" &&
+    existing.confirmationStatus !== "delivery_failed"
+  ) {
+    throw errors.badRequest("This visit is no longer awaiting confirmation");
+  }
+
+  const updated = await prisma.visit.update({
+    where: { id },
+    data: { confirmationStatus: input.decision },
+    include: {
+      photos: true,
+      agent: { select: { name: true, code: true, geoDistrict: true } },
+      tcUser: { select: { name: true } },
+    },
+  });
+
+  await writeAuditLog({
+    actorUserId: viewer.id,
+    action: "visit.agent_confirm",
+    objectType: "visit",
+    objectId: id,
+    summary: `Agent ${viewer.agentId} marked visit ${id} as ${input.decision}.`,
+  });
+
+  return toPublicVisit(updated, undefined, viewer);
 }
 
 /**

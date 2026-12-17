@@ -732,7 +732,7 @@ export async function listDeliveries(
   };
 }
 
-/** CSV of every delivery for a campaign (name, email, subject, content, status, date). */
+/** CSV of every delivery for a campaign (name, email, subject, full content, status, date). */
 export async function exportDeliveriesCsv(
   campaignId: string,
   actor: AuthUser,
@@ -740,7 +740,7 @@ export async function exportDeliveriesCsv(
   assertBroadcastAccess(actor);
   const campaign = await prisma.broadcastCampaign.findUnique({
     where: { id: campaignId },
-    select: { id: true, subject: true },
+    select: { id: true, subject: true, bodyTemplate: true },
   });
   if (!campaign) throw errors.notFound("Campaign not found");
 
@@ -779,11 +779,32 @@ export async function exportDeliveriesCsv(
 
   const lines = rows.map((row) => {
     const mapped = mapDeliveryRow(row);
+    const payload =
+      row.payload &&
+      typeof row.payload === "object" &&
+      !Array.isArray(row.payload)
+        ? (row.payload as Record<string, unknown>)
+        : {};
+    const vars =
+      payload.vars &&
+      typeof payload.vars === "object" &&
+      !Array.isArray(payload.vars)
+        ? (payload.vars as Record<string, string>)
+        : {};
+    // Prefer stored personalized body; otherwise re-render the full campaign template.
+    const fullBody =
+      (typeof mapped.body === "string" && mapped.body.trim()
+        ? mapped.body
+        : null) ??
+      (Object.keys(vars).length
+        ? renderTemplate(campaign.bodyTemplate, vars)
+        : campaign.bodyTemplate);
+
     return [
       escape(mapped.toUser.name),
       escape(mapped.toEmail),
       escape(mapped.subject),
-      escape(mapped.body),
+      escape(fullBody),
       escape(mapped.status),
       escape(mapped.sentAt),
       escape(mapped.errorMessage),
@@ -796,7 +817,8 @@ export async function exportDeliveriesCsv(
     .slice(0, 40);
   return {
     filename: `broadcast-${safeName || campaign.id}-deliveries.csv`,
-    csv: `${header}\n${lines.join("\n")}\n`,
+    // BOM helps Excel keep UTF-8 and multiline quoted cells intact.
+    csv: `\uFEFF${header}\n${lines.join("\n")}\n`,
   };
 }
 
