@@ -71,8 +71,16 @@ export const create: RequestHandler = async (req, res, next) => {
   try {
     if (!req.user) throw errors.unauthorized();
     const body = agentInputSchema.parse(req.body);
-    const agent = await agentsService.createAgent(body, req.user);
-    res.status(201).json({ data: { agent } });
+    const result = await agentsService.createAgent(body, req.user, {
+      ip: req.ip,
+      userAgent: req.get("user-agent") ?? undefined,
+    });
+    res.status(201).json({
+      data: {
+        agent: result.agent,
+        ...(result.portal ? { portal: result.portal } : {}),
+      },
+    });
   } catch (error) {
     next(error);
   }
