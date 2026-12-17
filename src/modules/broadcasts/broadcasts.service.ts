@@ -8,9 +8,13 @@ import {
   emailStyledFraction,
   emailStyledPercent,
 } from "../../lib/email-templates.js";
-import { sendMail } from "../../lib/mailer.js";
+import { sendMail, type MailAttachment } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff, isIremboPartner } from "../../lib/roles.js";
+import {
+  getObjectBuffer,
+  uploadBroadcastAttachment,
+} from "../../lib/storage.js";
 import type { AuthUser } from "../../types/express.js";
 import { loadCoaMonthReport } from "../coa-performance/coa-performance.service.js";
 import {
@@ -32,6 +36,14 @@ import type {
 import { AUDIENCE_PRESET_KEYS } from "./broadcasts.schemas.js";
 
 const BATCH_SIZE = 25;
+const MAX_BROADCAST_ATTACHMENTS = 5;
+const MAX_BROADCAST_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const ALLOWED_BROADCAST_ATTACHMENT_MIME = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
 
 export const BROADCAST_PLACEHOLDERS = [
   { key: "user_name", label: "Recipient name", example: "Alice Uwase" },
@@ -431,6 +443,22 @@ function periodFromInput(input: {
   };
 }
 
+function toPublicAttachment(row: {
+  id: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  createdAt: Date;
+}) {
+  return {
+    id: row.id,
+    fileName: row.fileName,
+    contentType: row.contentType,
+    sizeBytes: row.sizeBytes,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
 function toPublicCampaign(row: {
   id: string;
   subject: string;
@@ -449,6 +477,13 @@ function toPublicCampaign(row: {
   completedAt: Date | null;
   createdAt: Date;
   createdBy: { id: string; name: string; email: string };
+  attachments?: Array<{
+    id: string;
+    fileName: string;
+    contentType: string;
+    sizeBytes: number;
+    createdAt: Date;
+  }>;
 }) {
   return {
     id: row.id,
@@ -469,7 +504,47 @@ function toPublicCampaign(row: {
     completedAt: row.completedAt?.toISOString(),
     createdAt: row.createdAt.toISOString(),
     createdBy: row.createdBy,
+    attachments: (row.attachments ?? []).map(toPublicAttachment),
   };
+}
+
+export async function uploadAttachment(
+  file: {
+    originalname: string;
+    mimetype: string;
+    size: number;
+    buffer: Buffer;
+  },
+  actor: AuthUser,
+) {
+  assertBroadcastAccess(actor);
+  if (!ALLOWED_BROADCAST_ATTACHMENT_MIME.has(file.mimetype)) {
+    throw errors.badRequest(
+      "Only PDF or image files (JPEG, PNG, WebP) are allowed",
+    );
+  }
+  if (file.size <= 0 || file.size > MAX_BROADCAST_ATTACHMENT_BYTES) {
+    throw errors.badRequest("Each attachment must be between 1 byte and 10 MB");
+  }
+
+  const uploaded = await uploadBroadcastAttachment({
+    uploaderUserId: actor.id,
+    fileName: file.originalname || "attachment",
+    contentType: file.mimetype,
+    body: file.buffer,
+  });
+
+  const row = await prisma.broadcastAttachment.create({
+    data: {
+      uploadedByUserId: actor.id,
+      storageKey: uploaded.storageKey,
+      fileName: file.originalname || "attachment",
+      contentType: uploaded.contentType,
+      sizeBytes: uploaded.sizeBytes,
+    },
+  });
+
+  return toPublicAttachment(row);
 }
 
 export function getBroadcastMeta() {
@@ -578,7 +653,29 @@ export async function createBroadcast(
     throw errors.badRequest("No recipients match this audience filter");
   }
 
+  const attachmentIds = [...new Set(input.attachmentIds ?? [])];
+  if (attachmentIds.length > MAX_BROADCAST_ATTACHMENTS) {
+    throw errors.badRequest(
+      `At most ${MAX_BROADCAST_ATTACHMENTS} attachments are allowed`,
+    );
+  }
+
   const campaign = await prisma.$transaction(async (tx) => {
+    if (attachmentIds.length > 0) {
+      const attachments = await tx.broadcastAttachment.findMany({
+        where: {
+          id: { in: attachmentIds },
+          uploadedByUserId: actor.id,
+          campaignId: null,
+        },
+      });
+      if (attachments.length !== attachmentIds.length) {
+        throw errors.badRequest(
+          "One or more attachments are missing or already linked",
+        );
+      }
+    }
+
     const created = await tx.broadcastCampaign.create({
       data: {
         createdByUserId: actor.id,
@@ -593,6 +690,17 @@ export async function createBroadcast(
         totalRecipients: recipients.length,
       },
     });
+
+    if (attachmentIds.length > 0) {
+      await tx.broadcastAttachment.updateMany({
+        where: {
+          id: { in: attachmentIds },
+          uploadedByUserId: actor.id,
+          campaignId: null,
+        },
+        data: { campaignId: created.id },
+      });
+    }
 
     for (const recipient of recipients) {
       const subject = renderTemplate(input.subject, recipient.vars);
@@ -631,6 +739,15 @@ export async function createBroadcast(
     where: { id: campaign.id },
     include: {
       createdBy: { select: { id: true, name: true, email: true } },
+      attachments: {
+        select: {
+          id: true,
+          fileName: true,
+          contentType: true,
+          sizeBytes: true,
+          createdAt: true,
+        },
+      },
     },
   });
 
@@ -657,6 +774,15 @@ export async function listBroadcasts(
       where,
       include: {
         createdBy: { select: { id: true, name: true, email: true } },
+        attachments: {
+          select: {
+            id: true,
+            fileName: true,
+            contentType: true,
+            sizeBytes: true,
+            createdAt: true,
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
       skip: (query.page - 1) * query.pageSize,
@@ -680,6 +806,15 @@ export async function getBroadcast(id: string, actor: AuthUser) {
     where: { id, ...campaignScopeWhere(actor) },
     include: {
       createdBy: { select: { id: true, name: true, email: true } },
+      attachments: {
+        select: {
+          id: true,
+          fileName: true,
+          contentType: true,
+          sizeBytes: true,
+          createdAt: true,
+        },
+      },
     },
   });
   if (!row) throw errors.notFound("Campaign not found");
@@ -848,6 +983,15 @@ export async function exportDeliveriesCsv(
 export async function processCampaign(campaignId: string) {
   const campaign = await prisma.broadcastCampaign.findUnique({
     where: { id: campaignId },
+    include: {
+      attachments: {
+        select: {
+          storageKey: true,
+          fileName: true,
+          contentType: true,
+        },
+      },
+    },
   });
   if (!campaign) return;
   if (campaign.status === "completed" || campaign.status === "cancelled") {
@@ -861,6 +1005,32 @@ export async function processCampaign(campaignId: string) {
       startedAt: campaign.startedAt ?? new Date(),
     },
   });
+
+  let mailAttachments: MailAttachment[] = [];
+  if (campaign.attachments.length > 0) {
+    try {
+      mailAttachments = await Promise.all(
+        campaign.attachments.map(async (att) => ({
+          filename: att.fileName,
+          contentType: att.contentType,
+          content: await getObjectBuffer(att.storageKey),
+        })),
+      );
+    } catch (err) {
+      logger.error(
+        { err, campaignId },
+        "Failed to load broadcast attachments from storage",
+      );
+      await prisma.broadcastCampaign.update({
+        where: { id: campaignId },
+        data: {
+          status: "failed",
+          completedAt: new Date(),
+        },
+      });
+      return;
+    }
+  }
 
   let processed = 0;
   for (;;) {
@@ -898,7 +1068,12 @@ export async function processCampaign(campaignId: string) {
           bodyText: body,
           eyebrow: "Official correspondence",
         });
-        const result = await sendMail(mail);
+        const result = await sendMail({
+          ...mail,
+          ...(mailAttachments.length > 0
+            ? { attachments: mailAttachments }
+            : {}),
+        });
         if (!result.delivered) {
           await prisma.broadcastDelivery.update({
             where: { id: delivery.id },

@@ -372,6 +372,7 @@ model User {
   partnerVerificationRuns PartnerVerificationRun[] @relation("PartnerVerificationRunActor")
   staffFeedbackAuthored   StaffFeedback[]     @relation("StaffFeedbackAuthor")
   broadcastCampaignsCreated BroadcastCampaign[] @relation("BroadcastCampaignCreator")
+  broadcastAttachmentsUploaded BroadcastAttachment[] @relation("BroadcastAttachmentUploader")
   broadcastDeliveries     BroadcastDelivery[] @relation("BroadcastDeliveryRecipient")
   formTemplatesCreated    FormTemplate[]      @relation("FormTemplateCreator")
   formResponsesSubmitted  FormResponse[]      @relation("FormResponseSubmitter")
@@ -1624,12 +1625,33 @@ model BroadcastCampaign {
 
   createdBy  User                 @relation("BroadcastCampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   deliveries BroadcastDelivery[]
+  attachments BroadcastAttachment[]
 
   @@index([status, createdAt])
   @@index([createdByUserId])
   @@index([month])
   @@index([periodType])
   @@map("broadcast_campaigns")
+}
+
+/// File attached to a broadcast campaign (uploaded to object storage before send).
+model BroadcastAttachment {
+  id               String   @id @default(cuid())
+  /// Null until the attachment is linked to a created campaign.
+  campaignId       String?  @map("campaign_id")
+  uploadedByUserId String   @map("uploaded_by_user_id")
+  storageKey       String   @map("storage_key")
+  fileName         String   @map("file_name")
+  contentType      String   @map("content_type")
+  sizeBytes        Int      @map("size_bytes")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  campaign   BroadcastCampaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  uploadedBy User               @relation("BroadcastAttachmentUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([campaignId])
+  @@index([uploadedByUserId])
+  @@map("broadcast_attachments")
 }
 
 /// Per-recipient outbox row for broadcast campaigns (email first; SMS later).

@@ -118,6 +118,8 @@ export const createBroadcastSchema = periodFieldsSchema.and(
       .max(80)
       .default("monthly_coa_performance"),
     audienceFilter: audienceFilterSchema,
+    /** Previously uploaded attachment ids to link to this campaign. */
+    attachmentIds: z.array(z.string().trim().min(1)).max(5).optional(),
     /** Sample user for validation only — ignored when sending. */
     previewUserId: z.string().trim().min(1).optional(),
     sendNow: z.boolean().default(true),
