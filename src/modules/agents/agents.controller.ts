@@ -127,3 +127,18 @@ export const assignTc: RequestHandler = async (req, res, next) => {
     next(error);
   }
 };
+
+/** POST /api/v1/agents/:id/portal-account — create AGENT login + invite email. */
+export const createPortalAccount: RequestHandler = async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const { id } = agentIdParamSchema.parse(req.params);
+    const result = await agentsService.createPortalAccount(id, req.user, {
+      ip: req.ip,
+      userAgent: req.get("user-agent") ?? undefined,
+    });
+    res.status(201).json({ data: result });
+  } catch (error) {
+    next(error);
+  }
+};
