@@ -50,7 +50,8 @@ function canViewFullNid(
   return false;
 }
 
-function nidForViewer(
+/** NID fields for PublicAgent when the viewer is allowed to see identity. */
+function nidExtrasForViewer(
   agent: {
     nidCiphertext: string | null;
     tcUserId: string | null;
@@ -58,9 +59,13 @@ function nidForViewer(
     id: string;
   },
   viewer: AuthUser,
-): string | undefined {
-  if (!canViewFullNid(viewer, agent)) return undefined;
-  return decryptNid(agent.nidCiphertext) ?? undefined;
+): { nidNumber?: string; nidFullAvailable?: boolean } {
+  if (!canViewFullNid(viewer, agent)) return {};
+  const full = decryptNid(agent.nidCiphertext) ?? undefined;
+  return {
+    nidNumber: full,
+    nidFullAvailable: Boolean(full),
+  };
 }
 
 const AGENT_EXPORT_MAX_ROWS = 10_000;
@@ -331,7 +336,7 @@ export async function listAgents(
       toPublicAgent(row, {
         tcName: row.tcUser?.name,
         recruitedByName: row.recruitedBy?.name,
-        nidNumber: nidForViewer(row, viewer),
+        ...nidExtrasForViewer(row, viewer),
       }),
     ),
     meta: {
@@ -487,7 +492,7 @@ export async function getAgentDetail(id: string, viewer: AuthUser) {
     agent: toPublicAgent(agent, {
       tcName: agent.tcUser?.name,
       recruitedByName: agent.recruitedBy?.name,
-      nidNumber: nidForViewer(agent, viewer),
+      ...nidExtrasForViewer(agent, viewer),
     }),
     visits: recentVisits.map((visit) => ({
       id: visit.id,
@@ -644,7 +649,7 @@ export async function createAgent(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
-    nidNumber: nidForViewer(agent, actor),
+    ...nidExtrasForViewer(agent, actor),
   });
 }
 
@@ -748,7 +753,7 @@ export async function updateAgent(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
-    nidNumber: nidForViewer(agent, actor),
+    ...nidExtrasForViewer(agent, actor),
   });
 }
 
@@ -835,7 +840,7 @@ export async function applyPipelineAction(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
-    nidNumber: nidForViewer(agent, actor),
+    ...nidExtrasForViewer(agent, actor),
   });
 }
 
@@ -867,7 +872,7 @@ export async function reviewAgent(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
-    nidNumber: nidForViewer(agent, actor),
+    ...nidExtrasForViewer(agent, actor),
   });
 }
 
@@ -908,7 +913,7 @@ export async function assignTerritoryCoordinator(
   return toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
-    nidNumber: nidForViewer(agent, actor),
+    ...nidExtrasForViewer(agent, actor),
   });
 }
 

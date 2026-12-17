@@ -115,6 +115,11 @@ export type PublicAgent = {
   nidMasked: string;
   /** Full NID when the viewer is allowed to see it; otherwise omitted. */
   nidNumber?: string;
+  /**
+   * When the viewer may see full NID: true if ciphertext exists and decrypted.
+   * false means only a historical mask is on file — re-entry required.
+   */
+  nidFullAvailable?: boolean;
   nidVerified: boolean;
   status: ApiAgentStatus;
   networkRole: "Agent candidate" | "Irembo agent";
@@ -168,6 +173,8 @@ export function toPublicAgent(
     recruitedByName?: string;
     /** Decrypted NID when the caller may view it. */
     nidNumber?: string | null;
+    /** Present when the viewer is allowed to know recoverability. */
+    nidFullAvailable?: boolean;
   },
 ): PublicAgent {
   const status = statusToApi(agent.status);
@@ -179,6 +186,7 @@ export function toPublicAgent(
     email: agent.email ?? undefined,
     nidMasked: agent.nidMasked,
     nidNumber: extras?.nidNumber || undefined,
+    nidFullAvailable: extras?.nidFullAvailable,
     nidVerified: agent.nidVerified,
     status,
     networkRole: networkRoleLabel(status) as "Agent candidate" | "Irembo agent",
