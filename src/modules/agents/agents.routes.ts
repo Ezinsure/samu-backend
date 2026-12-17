@@ -7,10 +7,12 @@ import {
   create,
   createPortalAccount,
   exportCsv,
+  exportPerformanceReport,
   getById,
   getFilters,
   getPerformance,
   list,
+  performanceReport,
   pipeline,
   review,
   update,
@@ -22,6 +24,14 @@ const AGENT_READERS = [
   "MD_VIEWER",
   "TERRITORY_COORDINATOR",
   "COMMUNITY_OPPORTUNITY_ASSOCIATE",
+  "IREMBO_PARTNER",
+] as const;
+
+const PERFORMANCE_READERS = [
+  "ADMIN",
+  "OPERATIONS_MANAGER",
+  "MD_VIEWER",
+  "TERRITORY_COORDINATOR",
   "IREMBO_PARTNER",
 ] as const;
 
@@ -50,6 +60,16 @@ agentsRouter.get(
   exportCsv,
 );
 agentsRouter.get("/", requireRoles(...AGENT_READERS), list);
+agentsRouter.get(
+  "/performance-report",
+  requireRoles(...PERFORMANCE_READERS),
+  performanceReport,
+);
+agentsRouter.get(
+  "/performance-report.csv",
+  requireRoles(...PERFORMANCE_READERS),
+  exportPerformanceReport,
+);
 agentsRouter.post(
   "/portal-accounts/bulk",
   requireWrite,
@@ -60,13 +80,7 @@ agentsRouter.post(
 agentsRouter.get("/:id", requireRoles(...AGENT_READERS), getById);
 agentsRouter.get(
   "/:id/performance",
-  requireRoles(
-    "ADMIN",
-    "OPERATIONS_MANAGER",
-    "MD_VIEWER",
-    "TERRITORY_COORDINATOR",
-    "IREMBO_PARTNER",
-  ),
+  requireRoles(...PERFORMANCE_READERS),
   getPerformance,
 );
 

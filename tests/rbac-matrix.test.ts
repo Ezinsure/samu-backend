@@ -75,6 +75,8 @@ describe("RBAC matrix", () => {
         "GET /agents/:id/performance",
         "GET /agents/export.csv",
         "GET /agents/filters",
+        "GET /agents/performance-report",
+        "GET /agents/performance-report.csv",
         "GET /broadcasts",
         "GET /broadcasts/:id",
         "GET /broadcasts/:id/deliveries",
