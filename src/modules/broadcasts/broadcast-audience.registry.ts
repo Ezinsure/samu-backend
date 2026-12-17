@@ -1,7 +1,7 @@
 import type { UserRole } from "@prisma/client";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
-import { getAdminMonthReport } from "../coa-performance/coa-performance.service.js";
+import { loadCoaMonthReport } from "../coa-performance/coa-performance.service.js";
 import type { AudienceFilterInput } from "./broadcasts.schemas.js";
 import { AUDIENCE_PRESET_KEYS } from "./broadcasts.schemas.js";
 
@@ -19,7 +19,7 @@ export type AudiencePresetMeta = {
 };
 
 type ReportRow = Awaited<
-  ReturnType<typeof getAdminMonthReport>
+  ReturnType<typeof loadCoaMonthReport>
 >["rows"][number];
 
 export type AudienceResolveContext = {
@@ -221,7 +221,8 @@ export async function resolveAudienceUsers(
   const def = AUDIENCE_PRESET_REGISTRY[filter.preset];
   let reportRows: ReportRow[] = [];
   if (def.needsReport) {
-    const report = await getAdminMonthReport(actor, month);
+    // Unscoped COA board — caller already passed broadcast RBAC (Admin/Ops/Irembo).
+    const report = await loadCoaMonthReport(month);
     reportRows = report.rows;
   }
   const reportById = new Map(reportRows.map((row) => [row.coa.id, row]));

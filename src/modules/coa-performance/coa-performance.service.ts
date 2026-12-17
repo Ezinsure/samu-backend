@@ -9,6 +9,7 @@ import {
 import type { AuthUser } from "../../types/express.js";
 import {
   ensureCoaMetricCatalog,
+  listEnabledMetricsCatalog,
   listMetrics,
 } from "../coa-metrics/coa-metrics.service.js";
 import {
@@ -309,12 +310,14 @@ function assertHoStaff(viewer: AuthUser) {
   if (!isHoStaff(viewer.role)) throw errors.forbidden();
 }
 
-/** Admin national board: every active COA vs shared enabled metrics for a month. */
-export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
-  assertHoStaff(viewer);
+/**
+ * COA month board (no RBAC). Used by Admin report (after HO check) and by
+ * broadcast audience resolve so Irembo partners can email COA presets.
+ */
+export async function loadCoaMonthReport(month?: string) {
   const period =
     month && /^\d{4}-\d{2}$/.test(month) ? month : currentUtcMonth();
-  const metrics = await listMetrics(viewer, { includeDisabled: false });
+  const metrics = await listEnabledMetricsCatalog();
   const enabled = metrics.filter((m) => m.enabled);
 
   const coas = await prisma.user.findMany({
@@ -455,8 +458,14 @@ export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
   };
 }
 
+/** Admin national board: every active COA vs shared enabled metrics for a month. */
+export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
+  assertHoStaff(viewer);
+  return loadCoaMonthReport(month);
+}
+
 export function adminReportToCsv(
-  report: Awaited<ReturnType<typeof getAdminMonthReport>>,
+  report: Awaited<ReturnType<typeof loadCoaMonthReport>>,
 ): string {
   const metricKeys = report.metrics.map((m) => m.key);
   const header = [
