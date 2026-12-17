@@ -104,10 +104,12 @@ function toPublicVisit(
     tcUser?: { name: string };
   },
   photoUrls?: Map<string, string>,
+  viewer?: AuthUser,
 ): PublicVisit {
   const photos = visit.photos?.map((p) =>
     toPublicPhoto(p, photoUrls?.get(p.id)),
   );
+  const isIrembo = viewer?.role === "IREMBO_PARTNER";
   return {
     id: visit.id,
     agentId: visit.agentId,
@@ -118,18 +120,23 @@ function toPublicVisit(
     purpose: visit.purpose,
     activities: visit.activities,
     outcome: visit.outcome,
-    location: {
-      lat: visit.lat,
-      lng: visit.lng,
-      accuracyMeters: visit.accuracyMeters ?? undefined,
-    },
-    distanceFromRegisteredMeters: visit.distanceFromRegisteredMeters,
-    validation: visit.validation,
+    location: isIrembo
+      ? { lat: 0, lng: 0 }
+      : {
+          lat: visit.lat,
+          lng: visit.lng,
+          accuracyMeters: visit.accuracyMeters ?? undefined,
+        },
+    // Partners see operational visit content, not internal GPS/fraud signals.
+    distanceFromRegisteredMeters: isIrembo
+      ? 0
+      : visit.distanceFromRegisteredMeters,
+    validation: isIrembo ? "accepted" : visit.validation,
     confirmationStatus: visit.confirmationStatus,
     photoCount: photos?.length ?? 0,
     challenges: visit.challenges ?? undefined,
     supportNeeded: visit.supportNeeded ?? undefined,
-    flaggedReason: visit.flaggedReason ?? undefined,
+    flaggedReason: isIrembo ? undefined : (visit.flaggedReason ?? undefined),
     checklist: visit.checklistJson ?? undefined,
     photos,
     deviceInfo: visit.deviceInfo ?? undefined,
@@ -263,7 +270,10 @@ export async function listVisits(
 
   if (query.tcUserId) where.tcUserId = query.tcUserId;
   if (query.agentId) where.agentId = query.agentId;
-  if (query.validation) where.validation = query.validation;
+  // Irembo partners must not filter or inspect internal GPS validation.
+  if (query.validation && viewer.role !== "IREMBO_PARTNER") {
+    where.validation = query.validation;
+  }
   if (query.confirmation) where.confirmationStatus = query.confirmation;
   if (query.purpose) where.purpose = query.purpose;
   if (query.search) {
@@ -291,7 +301,7 @@ export async function listVisits(
   });
 
   return {
-    data: rows.map((row) => toPublicVisit(row)),
+    data: rows.map((row) => toPublicVisit(row, undefined, viewer)),
     meta: {
       page: query.page,
       pageSize: query.pageSize,
@@ -336,7 +346,10 @@ export async function getVisitDetail(id: string, viewer: AuthUser) {
       },
     },
     photoUrls,
+    viewer,
   );
+
+  const isIrembo = viewer.role === "IREMBO_PARTNER";
 
   return {
     ...publicVisit,
@@ -353,18 +366,20 @@ export async function getVisitDetail(id: string, viewer: AuthUser) {
         sector: visit.agent.geoSector,
         cell: visit.agent.geoCell,
       },
-      registeredLocation: {
-        lat: visit.agent.lat,
-        lng: visit.agent.lng,
-        accuracyMeters: visit.agent.accuracyMeters ?? undefined,
-      },
+      registeredLocation: isIrembo
+        ? { lat: 0, lng: 0 }
+        : {
+            lat: visit.agent.lat,
+            lng: visit.agent.lng,
+            accuracyMeters: visit.agent.accuracyMeters ?? undefined,
+          },
       tcUserId: visit.agent.tcUserId,
       services: visit.agent.servicesJson,
       lastVisitAt: visit.agent.lastVisitAt?.toISOString(),
       compliance: visit.agent.compliance,
     },
-    fraudFlags: visit.fraudFlags.map(toPublicFraud),
-    gpsThresholdMeters: await getGpsThresholdMeters(),
+    fraudFlags: isIrembo ? [] : visit.fraudFlags.map(toPublicFraud),
+    gpsThresholdMeters: isIrembo ? 0 : await getGpsThresholdMeters(),
   };
 }
 
