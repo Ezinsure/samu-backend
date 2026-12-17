@@ -5,6 +5,7 @@
   "description": "SAMU Express API — Solektra Agent Monitoring Utility",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "test": "vitest run",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "lint": "tsc -p tsconfig.json --noEmit",
@@ -45,7 +46,8 @@
     "@types/node": "^24.5.2",
     "prisma": "^6.16.2",
     "tsx": "^4.20.5",
-    "typescript": "^5.9.2"
+    "typescript": "^5.9.2",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20"

@@ -7,7 +7,7 @@ import { canWrite } from "../lib/roles.js";
  * Restrict a route to one or more roles. Must run after `authenticate`.
  */
 export function requireRoles(...allowed: UserRole[]): RequestHandler {
-  return (req, _res, next) => {
+  const handler: RequestHandler = (req, _res, next) => {
     if (!req.user) {
       next(errors.unauthorized());
       return;
@@ -18,7 +18,13 @@ export function requireRoles(...allowed: UserRole[]): RequestHandler {
     }
     next();
   };
+  // Exposed so the RBAC matrix test can read each route's allowed roles.
+  (handler as RoleGuard).allowedRoles = allowed;
+  return handler;
 }
+
+/** A `requireRoles` middleware tagged with the roles it admits. */
+export type RoleGuard = RequestHandler & { allowedRoles?: readonly UserRole[] };
 
 /**
  * Block read-only roles (MD_VIEWER) from mutating endpoints.

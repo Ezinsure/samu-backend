@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { writeAuditLog } from "../../lib/audit.js";
 import { errors } from "../../lib/errors.js";
+import { hidesLocationEvidence } from "../../lib/privacy.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff, isIremboPartner, isTc } from "../../lib/roles.js";
 import type { AuthUser } from "../../types/express.js";
@@ -72,7 +73,9 @@ type RequestRow = {
   decidedBy?: { id: string; name: string; email: string } | null;
 };
 
-function toPublic(row: RequestRow) {
+/** Partners see where an agent moves (admin areas) but never GPS coordinates. */
+function toPublic(row: RequestRow, viewer?: AuthUser) {
+  const hideGps = hidesLocationEvidence(viewer?.role);
   return {
     id: row.id,
     agentId: row.agentId,
@@ -88,8 +91,8 @@ function toPublic(row: RequestRow) {
       sector: row.fromSector,
       cell: row.fromCell,
       village: row.fromVillage ?? undefined,
-      lat: row.fromLat,
-      lng: row.fromLng,
+      lat: hideGps ? undefined : row.fromLat,
+      lng: hideGps ? undefined : row.fromLng,
       tcUserId: row.fromTcUserId ?? undefined,
     },
     to: {
@@ -98,8 +101,8 @@ function toPublic(row: RequestRow) {
       sector: row.toSector,
       cell: row.toCell,
       village: row.toVillage ?? undefined,
-      lat: row.toLat ?? undefined,
-      lng: row.toLng ?? undefined,
+      lat: hideGps ? undefined : (row.toLat ?? undefined),
+      lng: hideGps ? undefined : (row.toLng ?? undefined),
     },
     decidedByUserId: row.decidedByUserId ?? undefined,
     decidedByName: row.decidedBy?.name,
@@ -333,7 +336,7 @@ export async function listRequests(
     return true;
   });
 
-  return unique.map(toPublic);
+  return unique.map((row) => toPublic(row, actor));
 }
 
 export async function getRequest(id: string, actor: AuthUser) {
@@ -355,7 +358,7 @@ export async function getRequest(id: string, actor: AuthUser) {
     throw errors.forbidden();
   }
 
-  return toPublic(row);
+  return toPublic(row, actor);
 }
 
 export async function decideRequest(
@@ -535,7 +538,7 @@ export async function movementReport(
 
   return {
     total: rows.length,
-    movements: rows.map(toPublic),
+    movements: rows.map((row) => toPublic(row, actor)),
   };
 }
 

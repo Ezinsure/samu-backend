@@ -21,6 +21,7 @@ import type {
   PipelineActionInput,
 } from "./agents.schemas.js";
 import { createUser } from "../users/users.service.js";
+import { hidesLocationEvidence, redactVisitEvidence } from "../../lib/privacy.js";
 
 /** Roles that may see / export the full National ID. */
 function canViewFullNid(
@@ -337,6 +338,7 @@ export async function listAgents(
       toPublicAgent(row, {
         tcName: row.tcUser?.name,
         recruitedByName: row.recruitedBy?.name,
+        hideLocation: hidesLocationEvidence(viewer.role),
         ...nidExtrasForViewer(row, viewer),
       }),
     ),
@@ -349,12 +351,20 @@ export async function listAgents(
   };
 }
 
-/** HO staff CSV of the agent network, optionally filtered by registration dates. */
+/**
+ * CSV of the agent network, optionally filtered by registration dates.
+ * Admin / Ops / Irembo partner. The export has no GPS columns, so it is safe
+ * for partners.
+ */
 export async function exportAgentsCsv(
   query: AgentExportQuery,
   viewer: AuthUser,
 ): Promise<{ filename: string; csv: string; truncated: boolean }> {
-  if (viewer.role !== "ADMIN" && viewer.role !== "OPERATIONS_MANAGER") {
+  if (
+    viewer.role !== "ADMIN" &&
+    viewer.role !== "OPERATIONS_MANAGER" &&
+    viewer.role !== "IREMBO_PARTNER"
+  ) {
     throw errors.forbidden();
   }
 
@@ -498,6 +508,7 @@ export async function getAgentDetail(id: string, viewer: AuthUser) {
     agent: toPublicAgent(agent, {
       tcName: agent.tcUser?.name,
       recruitedByName: agent.recruitedBy?.name,
+      hideLocation: hidesLocationEvidence(viewer.role),
       ...nidExtrasForViewer(agent, viewer),
     }),
     portalAccount: portalUser
@@ -508,7 +519,8 @@ export async function getAgentDetail(id: string, viewer: AuthUser) {
           status: portalUser.status,
         }
       : null,
-    visits: recentVisits.map((visit) => ({
+    visits: recentVisits
+      .map((visit) => ({
       id: visit.id,
       agentId: visit.agentId,
       tcUserId: visit.tcUserId,
@@ -531,7 +543,11 @@ export async function getAgentDetail(id: string, viewer: AuthUser) {
       supportNeeded: visit.supportNeeded ?? undefined,
       flaggedReason: visit.flaggedReason ?? undefined,
       tcName: visit.tcUser.name,
-    })),
+    }))
+      // Partners get visit content only — no GPS, distance or validation.
+      .map((visit) =>
+        hidesLocationEvidence(viewer.role) ? redactVisitEvidence(visit) : visit,
+      ),
     assignments: agent.assignments.map((a) => ({
       id: a.id,
       agentId: a.agentId,

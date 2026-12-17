@@ -12,6 +12,7 @@ import { errors } from "../../lib/errors.js";
 import { distanceMeters, evaluateGpsValidation } from "../../lib/gps.js";
 import { logger } from "../../lib/logger.js";
 import { sendMail } from "../../lib/mailer.js";
+import { hidesLocationEvidence } from "../../lib/privacy.js";
 import { prisma } from "../../lib/prisma.js";
 import { getGpsThresholdMeters } from "../../lib/settings.js";
 import { getSignedPhotoUrl, uploadVisitPhoto } from "../../lib/storage.js";
@@ -113,7 +114,7 @@ function toPublicVisit(
   const photos = visit.photos?.map((p) =>
     toPublicPhoto(p, photoUrls?.get(p.id)),
   );
-  const isIrembo = viewer?.role === "IREMBO_PARTNER";
+  const isIrembo = hidesLocationEvidence(viewer?.role);
   return {
     id: visit.id,
     agentId: visit.agentId,
@@ -143,7 +144,7 @@ function toPublicVisit(
     flaggedReason: isIrembo ? undefined : (visit.flaggedReason ?? undefined),
     checklist: visit.checklistJson ?? undefined,
     photos,
-    deviceInfo: visit.deviceInfo ?? undefined,
+    deviceInfo: isIrembo ? undefined : (visit.deviceInfo ?? undefined),
     serviceLines: Array.isArray(visit.serviceLinesJson)
       ? (visit.serviceLinesJson as string[])
       : undefined,
@@ -242,7 +243,10 @@ export async function getFilterOptions(viewer: AuthUser) {
     agents,
     coordinators,
     purposes: [...VISIT_PURPOSES],
-    validations: ["accepted", "flagged", "rejected"] as const,
+    // GPS validation outcomes and the threshold are internal evidence.
+    validations: hidesLocationEvidence(viewer.role)
+      ? ([] as const)
+      : (["accepted", "flagged", "rejected"] as const),
     confirmations: [
       "pending",
       "confirmed",
@@ -250,7 +254,9 @@ export async function getFilterOptions(viewer: AuthUser) {
       "expired",
       "delivery_failed",
     ] as const,
-    gpsThresholdMeters: await getGpsThresholdMeters(),
+    gpsThresholdMeters: hidesLocationEvidence(viewer.role)
+      ? 0
+      : await getGpsThresholdMeters(),
   };
 }
 
@@ -275,7 +281,7 @@ export async function listVisits(
   if (query.tcUserId) where.tcUserId = query.tcUserId;
   if (query.agentId) where.agentId = query.agentId;
   // Irembo partners must not filter or inspect internal GPS validation.
-  if (query.validation && viewer.role !== "IREMBO_PARTNER") {
+  if (query.validation && !hidesLocationEvidence(viewer.role)) {
     where.validation = query.validation;
   }
   if (query.confirmation) where.confirmationStatus = query.confirmation;
@@ -353,7 +359,7 @@ export async function getVisitDetail(id: string, viewer: AuthUser) {
     viewer,
   );
 
-  const isIrembo = viewer.role === "IREMBO_PARTNER";
+  const isIrembo = hidesLocationEvidence(viewer.role);
 
   return {
     ...publicVisit,
