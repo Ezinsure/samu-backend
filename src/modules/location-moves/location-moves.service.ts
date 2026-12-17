@@ -1,15 +1,58 @@
-import type { Prisma } from "@prisma/client";
+import type { LocationChangeStatus, Prisma } from "@prisma/client";
 import { writeAuditLog } from "../../lib/audit.js";
 import { errors } from "../../lib/errors.js";
 import { hidesLocationEvidence } from "../../lib/privacy.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff, isIremboPartner, isTc } from "../../lib/roles.js";
+import { createNotifications } from "../notifications/notifications.service.js";
 import type { AuthUser } from "../../types/express.js";
 import type {
   CreateLocationMoveInput,
   DecideLocationMoveInput,
   ListLocationMovesQuery,
 } from "./location-moves.schemas.js";
+
+const OPEN_STATUSES: LocationChangeStatus[] = [
+  "pending",
+  "pending_tc",
+  "pending_admin",
+];
+
+function isOpenStatus(status: string) {
+  return OPEN_STATUSES.includes(status as LocationChangeStatus);
+}
+
+async function notifyUsers(
+  userIds: string[],
+  input: {
+    type: string;
+    title: string;
+    body: string;
+    href: string;
+    meta?: Prisma.InputJsonValue;
+  },
+) {
+  const unique = [...new Set(userIds.filter(Boolean))];
+  if (unique.length === 0) return;
+  await createNotifications(
+    unique.map((userId) => ({
+      userId,
+      type: input.type,
+      title: input.title,
+      body: input.body,
+      href: input.href,
+      meta: input.meta,
+    })),
+  );
+}
+
+async function listActiveAdminIds() {
+  const admins = await prisma.user.findMany({
+    where: { role: "ADMIN", status: "active" },
+    select: { id: true },
+  });
+  return admins.map((a) => a.id);
+}
 
 function canManageReports(actor: AuthUser) {
   return (
@@ -170,7 +213,7 @@ export async function getMyLocation(actor: AuthUser) {
   if (!agent) throw errors.notFound("Linked agent profile not found");
 
   const pending = await prisma.agentLocationChangeRequest.findFirst({
-    where: { agentId: agent.id, status: "pending" },
+    where: { agentId: agent.id, status: { in: OPEN_STATUSES } },
     include: includePeople,
     orderBy: { createdAt: "desc" },
   });
@@ -227,16 +270,22 @@ export async function createRequest(
   }
 
   const existingPending = await prisma.agentLocationChangeRequest.findFirst({
-    where: { agentId: agent.id, status: "pending" },
+    where: { agentId: agent.id, status: { in: OPEN_STATUSES } },
   });
   if (existingPending) {
     throw errors.conflict("This agent already has a pending location move");
   }
 
+  const destTcUserId = await findDistrictActiveTc(input.to.district);
+  const initialStatus: LocationChangeStatus = destTcUserId
+    ? "pending_tc"
+    : "pending_admin";
+
   const row = await prisma.agentLocationChangeRequest.create({
     data: {
       agentId: agent.id,
       requestedByUserId: actor.id,
+      status: initialStatus,
       reason: input.reason?.trim() || null,
       fromProvince: agent.geoProvince,
       fromDistrict: agent.geoDistrict,
@@ -262,8 +311,24 @@ export async function createRequest(
     action: "location_move.requested",
     objectType: "AgentLocationChangeRequest",
     objectId: row.id,
-    summary: `${agent.code}: ${agent.geoDistrict} → ${input.to.district}`,
+    summary: `${agent.code}: ${agent.geoDistrict} → ${input.to.district} (${initialStatus})`,
   });
+
+  const adminIds = await listActiveAdminIds();
+  const notifyIds = [
+    ...adminIds,
+    ...(destTcUserId ? [destTcUserId] : []),
+    ...(agent.tcUserId && agent.tcUserId !== destTcUserId
+      ? [agent.tcUserId]
+      : []),
+  ];
+  void notifyUsers(notifyIds, {
+    type: "location_move.requested",
+    title: `Location move: ${agent.code}`,
+    body: `${agent.name}: ${agent.geoDistrict} → ${input.to.district}`,
+    href: "/location-moves",
+    meta: { requestId: row.id, agentId: agent.id },
+  }).catch(() => undefined);
 
   return toPublic(row);
 }
@@ -283,10 +348,14 @@ export async function listRequests(
       select: { name: true },
     });
     const destNames = myDistricts.map((d) => d.name);
+    const statusFilter =
+      query.status === "pending"
+        ? { status: { in: OPEN_STATUSES } }
+        : query.status
+          ? { status: query.status }
+          : {};
     where.AND = [
-      ...(query.status
-        ? [{ status: query.status } satisfies Prisma.AgentLocationChangeRequestWhereInput]
-        : []),
+      statusFilter,
       {
         OR: [
           { toDistrict: { in: destNames } },
@@ -295,7 +364,11 @@ export async function listRequests(
       },
     ];
   } else if (canManageReports(actor)) {
-    if (query.status) where.status = query.status;
+    if (query.status === "pending") {
+      where.status = { in: OPEN_STATUSES };
+    } else if (query.status) {
+      where.status = query.status;
+    }
   } else {
     throw errors.forbidden();
   }
@@ -371,11 +444,26 @@ export async function decideRequest(
     include: { agent: true },
   });
   if (!row) throw errors.notFound("Location move request not found");
-  if (row.status !== "pending") {
-    throw errors.badRequest("Only pending requests can be decided");
+  if (!isOpenStatus(row.status)) {
+    throw errors.badRequest("Only open requests can be decided");
   }
 
-  await assertCanDecide(actor, row);
+  const atTcStage =
+    row.status === "pending" || row.status === "pending_tc";
+  const atAdminStage = row.status === "pending_admin";
+
+  if (atTcStage && isTc(actor.role) && !isHoStaff(actor.role)) {
+    await assertCanDecide(actor, row);
+  } else if (atAdminStage || atTcStage) {
+    if (!isHoStaff(actor.role)) {
+      if (atAdminStage) {
+        throw errors.forbidden("Only Admin can decide at the final stage");
+      }
+      await assertCanDecide(actor, row);
+    }
+  } else {
+    throw errors.badRequest("Request is not awaiting a decision");
+  }
 
   if (input.decision === "rejected") {
     const updated = await prisma.agentLocationChangeRequest.update({
@@ -397,7 +485,60 @@ export async function decideRequest(
       summary: `${row.agent.code}: ${row.fromDistrict} → ${row.toDistrict}`,
     });
 
+    const portalAgents = await prisma.user.findMany({
+      where: { agentId: row.agentId, status: "active" },
+      select: { id: true },
+    });
+    void notifyUsers(
+      [...portalAgents.map((u) => u.id), row.requestedByUserId],
+      {
+        type: "location_move.rejected",
+        title: `Location move rejected: ${row.agent.code}`,
+        body: `${row.fromDistrict} → ${row.toDistrict}`,
+        href: "/location-moves",
+        meta: { requestId: id },
+      },
+    ).catch(() => undefined);
+
     return toPublic(updated);
+  }
+
+  // TC L1 approve → escalate to Admin (unless Admin is short-circuiting).
+  if (atTcStage && isTc(actor.role) && !isHoStaff(actor.role)) {
+    const updated = await prisma.agentLocationChangeRequest.update({
+      where: { id },
+      data: {
+        status: "pending_admin",
+        decisionNote: input.note?.trim()
+          ? `TC approved: ${input.note.trim()}`
+          : "TC approved — awaiting Admin",
+      },
+      include: includePeople,
+    });
+
+    await writeAuditLog({
+      actorUserId: actor.id,
+      action: "location_move.tc_approved",
+      objectType: "AgentLocationChangeRequest",
+      objectId: id,
+      summary: `${row.agent.code}: L1 approved → pending Admin`,
+    });
+
+    const adminIds = await listActiveAdminIds();
+    void notifyUsers(adminIds, {
+      type: "location_move.pending_admin",
+      title: `Location move needs Admin: ${row.agent.code}`,
+      body: `TC approved ${row.fromDistrict} → ${row.toDistrict}`,
+      href: "/location-moves",
+      meta: { requestId: id },
+    }).catch(() => undefined);
+
+    return toPublic(updated);
+  }
+
+  // Admin L2 (or Admin short-circuit from L1).
+  if (!isHoStaff(actor.role)) {
+    throw errors.forbidden("Only Admin can finalize this move");
   }
 
   const destTcUserId = await findDistrictActiveTc(row.toDistrict);
@@ -463,8 +604,23 @@ export async function decideRequest(
       nextTcUserId && previousTc !== nextTcUserId
         ? ` (TC reassigned)`
         : ""
-    }`,
+    }${atTcStage ? " (Admin short-circuit)" : ""}`,
   });
+
+  const portalAgents = await prisma.user.findMany({
+    where: { agentId: row.agentId, status: "active" },
+    select: { id: true },
+  });
+  void notifyUsers(
+    [...portalAgents.map((u) => u.id), row.requestedByUserId],
+    {
+      type: "location_move.approved",
+      title: `Location move approved: ${row.agent.code}`,
+      body: `${row.fromDistrict} → ${row.toDistrict}`,
+      href: actor.role === "AGENT" ? "/agent" : "/location-moves",
+      meta: { requestId: id },
+    },
+  ).catch(() => undefined);
 
   return toPublic(updated);
 }
@@ -475,8 +631,8 @@ export async function cancelRequest(id: string, actor: AuthUser) {
     include: { agent: true },
   });
   if (!row) throw errors.notFound("Location move request not found");
-  if (row.status !== "pending") {
-    throw errors.badRequest("Only pending requests can be cancelled");
+  if (!isOpenStatus(row.status)) {
+    throw errors.badRequest("Only open requests can be cancelled");
   }
 
   const isRequester = row.requestedByUserId === actor.id;
