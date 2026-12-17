@@ -9,6 +9,7 @@ import {
   getById,
   list,
   listMine,
+  resendConfirmation,
   update,
   uploadPhoto,
 } from "./visits.controller.js";
@@ -47,6 +48,12 @@ visitsRouter.post(
   requireWrite,
   requireRoles("AGENT"),
   agentConfirm,
+);
+visitsRouter.post(
+  "/:id/resend-confirmation",
+  requireWrite,
+  requireRoles(...VISIT_PATCHERS),
+  resendConfirmation,
 );
 
 visitsRouter.post(

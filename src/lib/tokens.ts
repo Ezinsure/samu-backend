@@ -78,3 +78,41 @@ export function generateRefreshToken(): string {
 export function hashRefreshToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
+
+export type VisitConfirmTokenPayload = {
+  typ: "visit_confirm";
+  visitId: string;
+  agentId: string;
+};
+
+/** Signed link for email confirm/dispute — no login required. */
+export function signVisitConfirmToken(input: {
+  visitId: string;
+  agentId: string;
+}): string {
+  return jwt.sign(
+    {
+      typ: "visit_confirm" satisfies VisitConfirmTokenPayload["typ"],
+      visitId: input.visitId,
+      agentId: input.agentId,
+    },
+    env.JWT_ACCESS_SECRET,
+    { expiresIn: env.VISIT_CONFIRM_TTL } as jwt.SignOptions,
+  );
+}
+
+/** Verify a visit-confirm link; throws if invalid, wrong type, or expired. */
+export function verifyVisitConfirmToken(token: string): VisitConfirmTokenPayload {
+  const decoded = jwt.verify(
+    token,
+    env.JWT_ACCESS_SECRET,
+  ) as VisitConfirmTokenPayload;
+  if (
+    decoded.typ !== "visit_confirm" ||
+    !decoded.visitId ||
+    !decoded.agentId
+  ) {
+    throw new Error("Invalid visit confirm token");
+  }
+  return decoded;
+}

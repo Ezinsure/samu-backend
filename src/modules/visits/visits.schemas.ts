@@ -118,9 +118,15 @@ export const visitPatchSchema = z.object({
   supportNeeded: z.string().trim().max(2000).optional(),
 });
 
-/** Agent portal: confirm or dispute a pending visit. */
+/** Agent portal or signed email link: confirm or dispute a pending visit. */
 export const visitAgentConfirmSchema = z.object({
   decision: z.enum(["confirmed", "disputed"]),
+  /** Optional note — especially useful when disputing. */
+  note: z.string().trim().max(1000).optional(),
+});
+
+export const visitConfirmTokenParamSchema = z.object({
+  token: z.string().min(20).max(2000),
 });
 
 export type VisitCreateInput = z.infer<typeof visitCreateSchema>;

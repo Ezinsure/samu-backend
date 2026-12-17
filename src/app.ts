@@ -40,6 +40,7 @@ import { broadcastsRouter } from "./modules/broadcasts/broadcasts.routes.js";
 import { formTemplatesRouter } from "./modules/form-templates/form-templates.routes.js";
 import { evaluationsRouter } from "./modules/evaluations/evaluations.routes.js";
 import { locationMovesRouter } from "./modules/location-moves/location-moves.routes.js";
+import { visitConfirmPublicRouter } from "./modules/visits/visits-confirm.public.routes.js";
 
 /**
  * Builds the Express application (no listen).
@@ -98,6 +99,7 @@ export function createApp() {
   api.use("/admin", adminRouter);
   api.use("/messaging", messagingRouter);
   api.use("/public", publicNetworkRouter);
+  api.use("/public/visit-confirm", visitConfirmPublicRouter);
   api.use("/invite-links", inviteLinksRouter);
   api.use("/support", supportRouter);
   api.use("/training", trainingRouter);
