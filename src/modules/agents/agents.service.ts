@@ -1198,16 +1198,27 @@ export async function exportPerformanceReportCsv(
   };
 }
 
+export type CreateAgentResult = {
+  agent: PublicAgent;
+  /** Present when Admin create auto-provisioned a linked portal login. */
+  portal?: {
+    user: { id: string; email: string; name: string };
+    invite: "none" | "sent" | "not_configured" | "failed";
+  };
+};
+
 export async function createAgent(
   input: AgentInput,
   actor: AuthUser,
-): Promise<PublicAgent> {
+  meta?: { ip?: string; userAgent?: string },
+): Promise<CreateAgentResult> {
   if (!canCreateNetworkMember(actor.role)) {
     throw errors.forbidden();
   }
 
   const isCoa = actor.role === "COMMUNITY_OPPORTUNITY_ASSOCIATE";
   const isTc = actor.role === "TERRITORY_COORDINATOR";
+  const isAdminCreate = actor.role === "ADMIN";
 
   let tcUserId: string | null = input.tcUserId ?? null;
   if (isTc) tcUserId = actor.id;
@@ -1215,6 +1226,17 @@ export async function createAgent(
   if (tcUserId) await assertActiveTc(tcUserId);
   if (actor.role === "ADMIN" && !tcUserId && !isCoa) {
     // Admin may leave unassigned; OK
+  }
+
+  // Admin direct hire: always a full certified network agent (same directory row).
+  const status = isAdminCreate
+    ? "Certified"
+    : statusFromApi(input.status ?? "Candidate");
+  const email = input.email?.trim().toLowerCase() || null;
+  if (isAdminCreate && !email) {
+    throw errors.badRequest(
+      "Email is required when Admin creates an agent (portal invite uses it)",
+    );
   }
 
   const code = input.code?.trim() || (await nextAgentCode());
@@ -1235,9 +1257,9 @@ export async function createAgent(
         code,
         name: input.name.trim(),
         phone: input.phone.trim(),
-        email: input.email?.trim() || null,
+        email,
         nidVerified: input.nidVerified ?? false,
-        status: statusFromApi(input.status ?? "Candidate"),
+        status,
         reviewStatus: "accepted",
         nidMasked: profile.nidMasked ?? maskNidFromPhone(input.phone),
         nidCiphertext: profile.nidCiphertext ?? null,
@@ -1270,6 +1292,8 @@ export async function createAgent(
         clientsRegistered: input.clientsRegistered ?? 0,
         recruitedThisMonth: input.recruitedThisMonth ?? true,
         reactivatedThisMonth: input.reactivatedThisMonth ?? false,
+        // Admin-created certified agents are ready for Irembo work immediately.
+        ...(isAdminCreate ? { iremboAccountCreatedAt: now } : {}),
         createdAt: now,
       },
     }),
@@ -1299,15 +1323,32 @@ export async function createAgent(
   });
 
   logger.info(
-    { agentId: agent.id, code: agent.code, actorUserId: actor.id },
+    { agentId: agent.id, code: agent.code, actorUserId: actor.id, status },
     "Network member created",
   );
 
-  return toPublicAgent(agent, {
+  const publicAgent = toPublicAgent(agent, {
     tcName: agent.tcUser?.name,
     recruitedByName: agent.recruitedBy?.name,
     ...nidExtrasForViewer(agent, actor),
   });
+
+  if (isAdminCreate) {
+    const portal = await createPortalAccount(agent.id, actor, meta);
+    return {
+      agent: publicAgent,
+      portal: {
+        user: {
+          id: portal.user.id,
+          email: portal.user.email,
+          name: portal.user.name,
+        },
+        invite: portal.invite,
+      },
+    };
+  }
+
+  return { agent: publicAgent };
 }
 
 export async function updateAgent(
