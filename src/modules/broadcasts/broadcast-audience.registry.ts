@@ -14,6 +14,8 @@ export type AudiencePresetMeta = {
   /** Uses month performance report when resolving. */
   needsMonth: boolean;
   allowsUserPick: boolean;
+  /** Admin enters maxPercent / minPercent for this preset. */
+  needsPercentThreshold?: boolean;
   /** UI group for scalable filter pickers. */
   group: "performance" | "roles" | "directory";
 };
@@ -115,6 +117,40 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
     resolve: (ctx) =>
       fromReportRows(ctx.reportRows.filter((r) => r.overallPercent < 40)),
   },
+  coa_below_percent: {
+    key: "coa_below_percent",
+    label: "COAs below a custom %",
+    description:
+      "Active COAs whose overall attainment is strictly below the % you enter (e.g. 5 = under 5%).",
+    needsMonth: true,
+    allowsUserPick: false,
+    needsPercentThreshold: true,
+    group: "performance",
+    needsReport: true,
+    resolve: (ctx) => {
+      const max = ctx.filter.maxPercent ?? 0;
+      return fromReportRows(
+        ctx.reportRows.filter((r) => r.overallPercent < max),
+      );
+    },
+  },
+  coa_above_percent: {
+    key: "coa_above_percent",
+    label: "COAs above a custom %",
+    description:
+      "Active COAs whose overall attainment is strictly above the % you enter.",
+    needsMonth: true,
+    allowsUserPick: false,
+    needsPercentThreshold: true,
+    group: "performance",
+    needsReport: true,
+    resolve: (ctx) => {
+      const min = ctx.filter.minPercent ?? 0;
+      return fromReportRows(
+        ctx.reportRows.filter((r) => r.overallPercent > min),
+      );
+    },
+  },
   active_tcs: {
     key: "active_tcs",
     label: "All active TCs",
@@ -208,6 +244,7 @@ export function listAudiencePresetMeta(): AudiencePresetMeta[] {
       description: def.description,
       needsMonth: def.needsMonth,
       allowsUserPick: def.allowsUserPick,
+      needsPercentThreshold: def.needsPercentThreshold ?? false,
       group: def.group,
     };
   });
