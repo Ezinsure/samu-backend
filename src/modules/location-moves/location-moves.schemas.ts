@@ -23,7 +23,16 @@ export const decideLocationMoveSchema = z.object({
 });
 
 export const listLocationMovesQuerySchema = z.object({
-  status: z.enum(["pending", "approved", "rejected", "cancelled"]).optional(),
+  status: z
+    .enum([
+      "pending",
+      "pending_tc",
+      "pending_admin",
+      "approved",
+      "rejected",
+      "cancelled",
+    ])
+    .optional(),
   agentId: z.string().min(1).optional(),
   district: z.string().trim().min(1).optional(),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),

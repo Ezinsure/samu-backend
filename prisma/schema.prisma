@@ -532,7 +532,12 @@ model Agent {
 }
 
 enum LocationChangeStatus {
+  /// Legacy single-step pending (migrated to pending_tc).
   pending
+  /// Awaiting destination/home TC (L1).
+  pending_tc
+  /// Awaiting Admin final decision (L2), or when no dest TC exists.
+  pending_admin
   approved
   rejected
   cancelled
