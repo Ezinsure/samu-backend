@@ -238,6 +238,18 @@ stockRouter.get("/holders", async (req, res, next) => {
   }
 });
 
+/** Current holdings for one TC/COA, including quantity pools such as SIMs. */
+stockRouter.get("/holders/:userId/overview", adminOnly, async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const userId = String(req.params.userId ?? "");
+    const data = await transfers.getHolderOverview(req.user, userId);
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+});
+
 stockRouter.get("/holders/:userId/units", adminOnly, async (req, res, next) => {
   try {
     if (!req.user) throw errors.unauthorized();
