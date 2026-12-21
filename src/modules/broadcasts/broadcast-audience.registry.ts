@@ -1,7 +1,7 @@
 import type { UserRole } from "@prisma/client";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
-import { getAdminMonthReport } from "../coa-performance/coa-performance.service.js";
+import { loadCoaMonthReport } from "../coa-performance/coa-performance.service.js";
 import type { AudienceFilterInput } from "./broadcasts.schemas.js";
 import { AUDIENCE_PRESET_KEYS } from "./broadcasts.schemas.js";
 
@@ -14,12 +14,14 @@ export type AudiencePresetMeta = {
   /** Uses month performance report when resolving. */
   needsMonth: boolean;
   allowsUserPick: boolean;
+  /** Admin enters maxPercent / minPercent for this preset. */
+  needsPercentThreshold?: boolean;
   /** UI group for scalable filter pickers. */
   group: "performance" | "roles" | "directory";
 };
 
 type ReportRow = Awaited<
-  ReturnType<typeof getAdminMonthReport>
+  ReturnType<typeof loadCoaMonthReport>
 >["rows"][number];
 
 export type AudienceResolveContext = {
@@ -115,6 +117,40 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
     resolve: (ctx) =>
       fromReportRows(ctx.reportRows.filter((r) => r.overallPercent < 40)),
   },
+  coa_below_percent: {
+    key: "coa_below_percent",
+    label: "COAs below a custom %",
+    description:
+      "Active COAs whose overall attainment is strictly below the % you enter (e.g. 5 = under 5%).",
+    needsMonth: true,
+    allowsUserPick: false,
+    needsPercentThreshold: true,
+    group: "performance",
+    needsReport: true,
+    resolve: (ctx) => {
+      const max = ctx.filter.maxPercent ?? 0;
+      return fromReportRows(
+        ctx.reportRows.filter((r) => r.overallPercent < max),
+      );
+    },
+  },
+  coa_above_percent: {
+    key: "coa_above_percent",
+    label: "COAs above a custom %",
+    description:
+      "Active COAs whose overall attainment is strictly above the % you enter.",
+    needsMonth: true,
+    allowsUserPick: false,
+    needsPercentThreshold: true,
+    group: "performance",
+    needsReport: true,
+    resolve: (ctx) => {
+      const min = ctx.filter.minPercent ?? 0;
+      return fromReportRows(
+        ctx.reportRows.filter((r) => r.overallPercent > min),
+      );
+    },
+  },
   active_tcs: {
     key: "active_tcs",
     label: "All active TCs",
@@ -125,6 +161,52 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
     needsReport: false,
     resolve: async (ctx) =>
       listActiveUsers(ctx, ["TERRITORY_COORDINATOR"]),
+  },
+  active_admins: {
+    key: "active_admins",
+    label: "All active Admins",
+    description: "Every active Administrator account.",
+    needsMonth: false,
+    allowsUserPick: false,
+    group: "roles",
+    needsReport: false,
+    resolve: async (ctx) => listActiveUsers(ctx, ["ADMIN"]),
+  },
+  certified_agents: {
+    key: "certified_agents",
+    label: "Certified agents (portal)",
+    description:
+      "Active portal Agent accounts linked to a Certified network agent.",
+    needsMonth: false,
+    allowsUserPick: false,
+    group: "roles",
+    needsReport: false,
+    resolve: async () => {
+      const users = await prisma.user.findMany({
+        where: {
+          status: "active",
+          role: "AGENT",
+          agentId: { not: null },
+          agent: { status: "Certified" },
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          workingDistrict: true,
+        },
+        orderBy: { name: "asc" },
+      });
+      return users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        workingDistrict: u.workingDistrict ?? undefined,
+        performance: undefined,
+      }));
+    },
   },
   all_active_users: {
     key: "all_active_users",
@@ -208,6 +290,7 @@ export function listAudiencePresetMeta(): AudiencePresetMeta[] {
       description: def.description,
       needsMonth: def.needsMonth,
       allowsUserPick: def.allowsUserPick,
+      needsPercentThreshold: def.needsPercentThreshold ?? false,
       group: def.group,
     };
   });
@@ -221,7 +304,8 @@ export async function resolveAudienceUsers(
   const def = AUDIENCE_PRESET_REGISTRY[filter.preset];
   let reportRows: ReportRow[] = [];
   if (def.needsReport) {
-    const report = await getAdminMonthReport(actor, month);
+    // Unscoped COA board — caller already passed broadcast RBAC (Admin/Ops/Irembo).
+    const report = await loadCoaMonthReport(month);
     reportRows = report.rows;
   }
   const reportById = new Map(reportRows.map((row) => [row.coa.id, row]));

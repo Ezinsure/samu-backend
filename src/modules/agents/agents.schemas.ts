@@ -111,6 +111,8 @@ export const agentListQuerySchema = z.object({
     .optional()
     .transform((v) => (v === undefined ? undefined : v === "true")),
   reviewStatus: z.enum(["pending_review", "accepted", "rejected"]).optional(),
+  /** "none" = no portal login yet (the "ready for an account" worklist). */
+  portalAccount: z.enum(["none", "has"]).optional(),
   sortBy: z.enum(["name", "lastVisit", "status"]).default("name"),
   sortDir: z.enum(["asc", "desc"]).default("asc"),
 });
@@ -156,6 +158,49 @@ export const reviewActionSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
+/** Bulk "create portal accounts" — capped so one request stays quick. */
+export const bulkPortalAccountSchema = z.object({
+  agentIds: z.array(z.string().min(1)).min(1).max(50),
+});
+
+/**
+ * Partner / HO performance report: directory filters + optional visit window.
+ * Computed metrics are sorted in memory after the batch load.
+ */
+export const performanceReportQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(20),
+    search: z.string().trim().max(200).optional(),
+    province: z.string().trim().max(120).optional(),
+    district: z.string().trim().max(120).optional(),
+    status: agentStatusSchema.optional(),
+    tcUserId: z.string().min(1).optional(),
+    /** Inclusive YYYY-MM-DD — limits visit counts / confirmation rate. */
+    visitFrom: ymdSchema.optional(),
+    visitTo: ymdSchema.optional(),
+    sortBy: z
+      .enum([
+        "name",
+        "visits",
+        "confirmationRate",
+        "attendanceRate",
+        "evalAverage",
+        "clients",
+      ])
+      .default("name"),
+    sortDir: z.enum(["asc", "desc"]).default("asc"),
+  })
+  .superRefine((value, ctx) => {
+    if (value.visitFrom && value.visitTo && value.visitFrom > value.visitTo) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "visitFrom must be on or before visitTo",
+        path: ["visitFrom"],
+      });
+    }
+  });
+
 export const assignTcSchema = z.object({
   tcUserId: z.string().min(1),
 });
@@ -163,4 +208,5 @@ export const assignTcSchema = z.object({
 export type AgentInput = z.infer<typeof agentInputSchema>;
 export type AgentListQuery = z.infer<typeof agentListQuerySchema>;
 export type AgentExportQuery = z.infer<typeof agentExportQuerySchema>;
+export type PerformanceReportQuery = z.infer<typeof performanceReportQuerySchema>;
 export type PipelineActionInput = z.infer<typeof pipelineActionSchema>;

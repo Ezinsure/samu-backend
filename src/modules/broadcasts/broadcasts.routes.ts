@@ -1,4 +1,5 @@
 import { Router } from "express";
+import multer from "multer";
 import { authenticate } from "../../middleware/authenticate.js";
 import { requireRoles, requireWrite } from "../../middleware/rbac.js";
 import { errors } from "../../lib/errors.js";
@@ -11,17 +12,40 @@ import {
 } from "./broadcasts.schemas.js";
 import * as service from "./broadcasts.service.js";
 
-const HO_STAFF = ["ADMIN", "OPERATIONS_MANAGER"] as const;
+const BROADCAST_ROLES = [
+  "ADMIN",
+  "OPERATIONS_MANAGER",
+  "IREMBO_PARTNER",
+] as const;
+
+const attachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = new Set([
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ]);
+    if (allowed.has(file.mimetype)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error("Only PDF or image files (JPEG, PNG, WebP) are allowed"));
+  },
+});
 
 export const broadcastsRouter = Router();
 broadcastsRouter.use(authenticate);
 
 broadcastsRouter.get(
   "/meta",
-  requireRoles(...HO_STAFF),
-  async (_req, res, next) => {
+  requireRoles(...BROADCAST_ROLES),
+  async (req, res, next) => {
     try {
-      res.json({ data: service.getBroadcastMeta() });
+      if (!req.user) throw errors.unauthorized();
+      res.json({ data: service.getBroadcastMeta(req.user) });
     } catch (error) {
       next(error);
     }
@@ -30,7 +54,7 @@ broadcastsRouter.get(
 
 broadcastsRouter.get(
   "/users",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -44,7 +68,7 @@ broadcastsRouter.get(
 
 broadcastsRouter.get(
   "/",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -59,7 +83,7 @@ broadcastsRouter.get(
 
 broadcastsRouter.post(
   "/resolve-audience",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -74,7 +98,7 @@ broadcastsRouter.post(
 
 broadcastsRouter.post(
   "/preview",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -88,9 +112,27 @@ broadcastsRouter.post(
 );
 
 broadcastsRouter.post(
+  "/attachments",
+  requireWrite,
+  requireRoles(...BROADCAST_ROLES),
+  attachmentUpload.single("file"),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const file = req.file;
+      if (!file) throw errors.badRequest("file is required");
+      const data = await service.uploadAttachment(file, req.user);
+      res.status(201).json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+broadcastsRouter.post(
   "/",
   requireWrite,
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -105,7 +147,7 @@ broadcastsRouter.post(
 
 broadcastsRouter.get(
   "/:id/deliveries",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -123,8 +165,30 @@ broadcastsRouter.get(
 );
 
 broadcastsRouter.get(
+  "/:id/deliveries.csv",
+  requireRoles(...BROADCAST_ROLES),
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const result = await service.exportDeliveriesCsv(
+        String(req.params.id),
+        req.user,
+      );
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${result.filename}"`,
+      );
+      res.send(result.csv);
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+broadcastsRouter.get(
   "/:id",
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
@@ -139,13 +203,14 @@ broadcastsRouter.get(
 broadcastsRouter.post(
   "/:id/process",
   requireWrite,
-  requireRoles(...HO_STAFF),
+  requireRoles(...BROADCAST_ROLES),
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
       const id = String(req.params.id);
-      void service.processCampaign(id);
+      // Ownership/visibility check before kicking off send.
       const data = await service.getBroadcast(id, req.user);
+      void service.processCampaign(id);
       res.json({ data });
     } catch (error) {
       next(error);

@@ -3,10 +3,13 @@ import multer from "multer";
 import { authenticate } from "../../middleware/authenticate.js";
 import { requireRoles, requireWrite } from "../../middleware/rbac.js";
 import {
+  agentConfirm,
   create,
   filters,
   getById,
   list,
+  listMine,
+  resendConfirmation,
   update,
   uploadPhoto,
 } from "./visits.controller.js";
@@ -16,6 +19,7 @@ const VISIT_READERS = [
   "OPERATIONS_MANAGER",
   "MD_VIEWER",
   "TERRITORY_COORDINATOR",
+  "IREMBO_PARTNER",
 ] as const;
 
 const VISIT_WRITERS = ["ADMIN", "TERRITORY_COORDINATOR"] as const;
@@ -36,8 +40,21 @@ export const visitsRouter = Router();
 visitsRouter.use(authenticate);
 
 visitsRouter.get("/filters", requireRoles(...VISIT_READERS), filters);
+visitsRouter.get("/mine", requireRoles("AGENT"), listMine);
 visitsRouter.get("/", requireRoles(...VISIT_READERS), list);
 visitsRouter.get("/:id", requireRoles(...VISIT_READERS), getById);
+visitsRouter.post(
+  "/:id/confirm",
+  requireWrite,
+  requireRoles("AGENT"),
+  agentConfirm,
+);
+visitsRouter.post(
+  "/:id/resend-confirmation",
+  requireWrite,
+  requireRoles(...VISIT_PATCHERS),
+  resendConfirmation,
+);
 
 visitsRouter.post(
   "/photos",

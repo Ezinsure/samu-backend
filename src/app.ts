@@ -37,6 +37,11 @@ import { stockRouter } from "./modules/stock/stock.routes.js";
 import { partnersRouter } from "./modules/partners/partners.routes.js";
 import { staffFeedbackRouter } from "./modules/staff-feedback/staff-feedback.routes.js";
 import { broadcastsRouter } from "./modules/broadcasts/broadcasts.routes.js";
+import { formTemplatesRouter } from "./modules/form-templates/form-templates.routes.js";
+import { evaluationsRouter } from "./modules/evaluations/evaluations.routes.js";
+import { locationMovesRouter } from "./modules/location-moves/location-moves.routes.js";
+import { notificationsRouter } from "./modules/notifications/notifications.routes.js";
+import { visitConfirmPublicRouter } from "./modules/visits/visits-confirm.public.routes.js";
 
 /**
  * Builds the Express application (no listen).
@@ -95,6 +100,7 @@ export function createApp() {
   api.use("/admin", adminRouter);
   api.use("/messaging", messagingRouter);
   api.use("/public", publicNetworkRouter);
+  api.use("/public/visit-confirm", visitConfirmPublicRouter);
   api.use("/invite-links", inviteLinksRouter);
   api.use("/support", supportRouter);
   api.use("/training", trainingRouter);
@@ -104,6 +110,10 @@ export function createApp() {
   api.use("/partners", partnersRouter);
   api.use("/staff-feedback", staffFeedbackRouter);
   api.use("/broadcasts", broadcastsRouter);
+  api.use("/form-templates", formTemplatesRouter);
+  api.use("/evaluations", evaluationsRouter);
+  api.use("/location-moves", locationMovesRouter);
+  api.use("/notifications", notificationsRouter);
   api.use("/visit-coverage", visitCoverageRouter);
   app.use("/api/v1", api);
 

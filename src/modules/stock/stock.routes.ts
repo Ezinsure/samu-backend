@@ -15,6 +15,7 @@ import {
   addAttributeOptionSchema,
   createStockTypeSchema,
   customerReturnSchema,
+  replaceUnitSchema,
   declineTransferSchema,
   disposeFaultySchema,
   exportQuerySchema,
@@ -237,6 +238,18 @@ stockRouter.get("/holders", async (req, res, next) => {
   }
 });
 
+/** Current holdings for one TC/COA, including quantity pools such as SIMs. */
+stockRouter.get("/holders/:userId/overview", adminOnly, async (req, res, next) => {
+  try {
+    if (!req.user) throw errors.unauthorized();
+    const userId = String(req.params.userId ?? "");
+    const data = await transfers.getHolderOverview(req.user, userId);
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+});
+
 stockRouter.get("/holders/:userId/units", adminOnly, async (req, res, next) => {
   try {
     if (!req.user) throw errors.unauthorized();
@@ -373,6 +386,22 @@ stockRouter.post(
         meta(req),
       );
       res.json({ data });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+stockRouter.post(
+  "/units/replace",
+  requireWrite,
+  writeLimiter,
+  async (req, res, next) => {
+    try {
+      if (!req.user) throw errors.unauthorized();
+      const body = replaceUnitSchema.parse(req.body);
+      const data = await salesStock.replaceUnit(body, req.user, meta(req));
+      res.status(201).json({ data });
     } catch (error) {
       next(error);
     }

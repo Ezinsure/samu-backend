@@ -6,6 +6,7 @@ import type {
   Prisma,
   ReviewStatus,
 } from "@prisma/client";
+import { REDACTED_LOCATION } from "../../lib/privacy.js";
 
 /** API-facing lifecycle status (Agent candidate → Irembo agent). */
 export type ApiAgentStatus =
@@ -113,6 +114,13 @@ export type PublicAgent = {
   phone: string;
   email?: string;
   nidMasked: string;
+  /** Full NID when the viewer is allowed to see it; otherwise omitted. */
+  nidNumber?: string;
+  /**
+   * When the viewer may see full NID: true if ciphertext exists and decrypted.
+   * false means only a historical mask is on file — re-entry required.
+   */
+  nidFullAvailable?: boolean;
   nidVerified: boolean;
   status: ApiAgentStatus;
   networkRole: "Agent candidate" | "Irembo agent";
@@ -157,11 +165,23 @@ export type PublicAgent = {
   createdAt: string;
   tcName?: string;
   recruitedByName?: string;
+  /** Only sent to roles that manage portal logins (Admin / Ops). */
+  hasPortalAccount?: boolean;
 };
 
 export function toPublicAgent(
   agent: Agent,
-  extras?: { tcName?: string; recruitedByName?: string },
+  extras?: {
+    tcName?: string;
+    recruitedByName?: string;
+    /** Decrypted NID when the caller may view it. */
+    nidNumber?: string | null;
+    /** Present when the viewer is allowed to know recoverability. */
+    nidFullAvailable?: boolean;
+    /** Irembo partners never receive the registered GPS point. */
+    hideLocation?: boolean;
+    hasPortalAccount?: boolean;
+  },
 ): PublicAgent {
   const status = statusToApi(agent.status);
   return {
@@ -171,6 +191,8 @@ export function toPublicAgent(
     phone: agent.phone,
     email: agent.email ?? undefined,
     nidMasked: agent.nidMasked,
+    nidNumber: extras?.nidNumber || undefined,
+    nidFullAvailable: extras?.nidFullAvailable,
     nidVerified: agent.nidVerified,
     status,
     networkRole: networkRoleLabel(status) as "Agent candidate" | "Irembo agent",
@@ -197,11 +219,13 @@ export function toPublicAgent(
       cell: agent.geoCell,
       village: agent.geoVillage ?? undefined,
     },
-    registeredLocation: {
-      lat: agent.lat,
-      lng: agent.lng,
-      accuracyMeters: agent.accuracyMeters ?? undefined,
-    },
+    registeredLocation: extras?.hideLocation
+      ? { ...REDACTED_LOCATION }
+      : {
+          lat: agent.lat,
+          lng: agent.lng,
+          accuracyMeters: agent.accuracyMeters ?? undefined,
+        },
     tcUserId: agent.tcUserId ?? undefined,
     recruitedByUserId: agent.recruitedByUserId ?? undefined,
     examScore: agent.examScore ?? undefined,
@@ -215,5 +239,6 @@ export function toPublicAgent(
     createdAt: agent.createdAt.toISOString(),
     tcName: extras?.tcName,
     recruitedByName: extras?.recruitedByName,
+    hasPortalAccount: extras?.hasPortalAccount,
   };
 }

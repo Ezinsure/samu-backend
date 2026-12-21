@@ -237,3 +237,40 @@ export async function uploadProfileAvatar(opts: {
     body: opts.body,
   });
 }
+
+export async function uploadBroadcastAttachment(opts: {
+  uploaderUserId: string;
+  fileName: string;
+  contentType: string;
+  body: Buffer;
+}): Promise<UploadedObject> {
+  return uploadObject({
+    prefix: "broadcasts",
+    uploaderUserId: opts.uploaderUserId,
+    fileName: opts.fileName,
+    contentType: opts.contentType,
+    body: opts.body,
+  });
+}
+
+/** Download an object body into a Buffer (for email attachments, etc.). */
+export async function getObjectBuffer(storageKey: string): Promise<Buffer> {
+  await ensureBucket();
+  try {
+    const result = await getClient().send(
+      new GetObjectCommand({
+        Bucket: env.S3_BUCKET,
+        Key: storageKey,
+      }),
+    );
+    const body = result.Body;
+    if (!body) {
+      throw new AppError(404, "NOT_FOUND", "Stored object has no body");
+    }
+    const bytes = await body.transformToByteArray();
+    return Buffer.from(bytes);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw storageConfigError(error, "download");
+  }
+}

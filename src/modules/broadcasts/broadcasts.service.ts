@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env.js";
+import { writeAuditLog } from "../../lib/audit.js";
 import { errors } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 import {
@@ -7,11 +8,15 @@ import {
   emailStyledFraction,
   emailStyledPercent,
 } from "../../lib/email-templates.js";
-import { sendMail } from "../../lib/mailer.js";
+import { sendMail, type MailAttachment } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
-import { isHoStaff } from "../../lib/roles.js";
+import { isHoStaff, isIremboPartner } from "../../lib/roles.js";
+import {
+  getObjectBuffer,
+  uploadBroadcastAttachment,
+} from "../../lib/storage.js";
 import type { AuthUser } from "../../types/express.js";
-import { getAdminMonthReport } from "../coa-performance/coa-performance.service.js";
+import { loadCoaMonthReport } from "../coa-performance/coa-performance.service.js";
 import {
   listAudiencePresetMeta,
   resolveAudienceUsers,
@@ -28,9 +33,21 @@ import type {
   PreviewBroadcastInput,
   ResolveAudienceInput,
 } from "./broadcasts.schemas.js";
-import { AUDIENCE_PRESET_KEYS } from "./broadcasts.schemas.js";
+import {
+  AUDIENCE_PRESET_KEYS,
+  IREMBO_AUDIENCE_PRESET_KEYS,
+  IREMBO_TEMPLATE_KEYS,
+} from "./broadcasts.schemas.js";
 
 const BATCH_SIZE = 25;
+const MAX_BROADCAST_ATTACHMENTS = 5;
+const MAX_BROADCAST_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const ALLOWED_BROADCAST_ATTACHMENT_MIME = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
 
 export const BROADCAST_PLACEHOLDERS = [
   { key: "user_name", label: "Recipient name", example: "Alice Uwase" },
@@ -208,11 +225,14 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
     description:
       "Start from an empty draft. Insert placeholders as needed, then choose any audience.",
     category: "general",
-    suggestedAudience: "selected_users",
+    suggestedAudience: "active_admins",
     subject: "Hello {user_name}",
     body: ["Hello {user_name},", "", ""].join("\n"),
   },
 ];
+
+const IREMBO_AUDIENCE_PRESET_SET = new Set<string>(IREMBO_AUDIENCE_PRESET_KEYS);
+const IREMBO_TEMPLATE_SET = new Set<string>(IREMBO_TEMPLATE_KEYS);
 
 function formatMonthLabel(month: string): string {
   const [yRaw, mRaw] = month.split("-");
@@ -277,13 +297,55 @@ const ROLE_LABELS: Record<string, string> = {
   ADMIN: "Administrator",
   OPERATIONS_MANAGER: "Operations Manager",
   MD_VIEWER: "MD Viewer",
+  IREMBO_PARTNER: "Irembo Partner",
   TERRITORY_COORDINATOR: "Territory Coordinator",
   COMMUNITY_OPPORTUNITY_ASSOCIATE: "Community Opportunity Associate",
   AGENT: "Agent",
 };
 
-function assertHo(actor: AuthUser) {
-  if (!isHoStaff(actor.role)) throw errors.forbidden();
+function assertBroadcastAccess(actor: AuthUser) {
+  if (!isHoStaff(actor.role) && !isIremboPartner(actor.role)) {
+    throw errors.forbidden();
+  }
+}
+
+function assertIremboBroadcastGuardrails(
+  actor: AuthUser,
+  opts: { audiencePreset?: string; templateKey?: string },
+) {
+  if (!isIremboPartner(actor.role)) return;
+  if (
+    opts.audiencePreset &&
+    !IREMBO_AUDIENCE_PRESET_SET.has(opts.audiencePreset)
+  ) {
+    throw errors.forbidden(
+      "Irembo partners may only message active Admins or certified agents",
+    );
+  }
+  if (opts.templateKey && !IREMBO_TEMPLATE_SET.has(opts.templateKey)) {
+    throw errors.forbidden(
+      "Irembo partners may only use the blank custom email template",
+    );
+  }
+}
+
+/** Irembo partners only see campaigns they created; HO staff see all. */
+function campaignScopeWhere(
+  actor: AuthUser,
+): Prisma.BroadcastCampaignWhereInput {
+  if (isIremboPartner(actor.role)) {
+    return { createdByUserId: actor.id };
+  }
+  return {};
+}
+
+async function requireVisibleCampaign(id: string, actor: AuthUser) {
+  const row = await prisma.broadcastCampaign.findFirst({
+    where: { id, ...campaignScopeWhere(actor) },
+    select: { id: true, subject: true, bodyTemplate: true },
+  });
+  if (!row) throw errors.notFound("Campaign not found");
+  return row;
 }
 
 function dashboardUrl() {
@@ -310,7 +372,7 @@ type Recipient = {
 };
 
 type ReportRow = Awaited<
-  ReturnType<typeof getAdminMonthReport>
+  ReturnType<typeof loadCoaMonthReport>
 >["rows"][number];
 
 function varsFromReportRow(
@@ -408,6 +470,22 @@ function periodFromInput(input: {
   };
 }
 
+function toPublicAttachment(row: {
+  id: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  createdAt: Date;
+}) {
+  return {
+    id: row.id,
+    fileName: row.fileName,
+    contentType: row.contentType,
+    sizeBytes: row.sizeBytes,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
 function toPublicCampaign(row: {
   id: string;
   subject: string;
@@ -426,6 +504,13 @@ function toPublicCampaign(row: {
   completedAt: Date | null;
   createdAt: Date;
   createdBy: { id: string; name: string; email: string };
+  attachments?: Array<{
+    id: string;
+    fileName: string;
+    contentType: string;
+    sizeBytes: number;
+    createdAt: Date;
+  }>;
 }) {
   return {
     id: row.id,
@@ -446,17 +531,68 @@ function toPublicCampaign(row: {
     completedAt: row.completedAt?.toISOString(),
     createdAt: row.createdAt.toISOString(),
     createdBy: row.createdBy,
+    attachments: (row.attachments ?? []).map(toPublicAttachment),
   };
 }
 
-export function getBroadcastMeta() {
+export async function uploadAttachment(
+  file: {
+    originalname: string;
+    mimetype: string;
+    size: number;
+    buffer: Buffer;
+  },
+  actor: AuthUser,
+) {
+  assertBroadcastAccess(actor);
+  if (!ALLOWED_BROADCAST_ATTACHMENT_MIME.has(file.mimetype)) {
+    throw errors.badRequest(
+      "Only PDF or image files (JPEG, PNG, WebP) are allowed",
+    );
+  }
+  if (file.size <= 0 || file.size > MAX_BROADCAST_ATTACHMENT_BYTES) {
+    throw errors.badRequest("Each attachment must be between 1 byte and 10 MB");
+  }
+
+  const uploaded = await uploadBroadcastAttachment({
+    uploaderUserId: actor.id,
+    fileName: file.originalname || "attachment",
+    contentType: file.mimetype,
+    body: file.buffer,
+  });
+
+  const row = await prisma.broadcastAttachment.create({
+    data: {
+      uploadedByUserId: actor.id,
+      storageKey: uploaded.storageKey,
+      fileName: file.originalname || "attachment",
+      contentType: uploaded.contentType,
+      sizeBytes: uploaded.sizeBytes,
+    },
+  });
+
+  return toPublicAttachment(row);
+}
+
+export function getBroadcastMeta(actor?: AuthUser) {
+  const irembo = actor ? isIremboPartner(actor.role) : false;
+  const templates = irembo
+    ? BROADCAST_TEMPLATES.filter((t) => IREMBO_TEMPLATE_SET.has(t.key))
+    : BROADCAST_TEMPLATES;
+  const audiencePresets = irembo
+    ? listAudiencePresetMeta().filter((p) =>
+        IREMBO_AUDIENCE_PRESET_SET.has(p.key),
+      )
+    : listAudiencePresetMeta();
   const defaultTemplate =
-    BROADCAST_TEMPLATES.find((t) => t.key === "monthly_coa_performance") ??
-    BROADCAST_TEMPLATES[0]!;
+    (irembo
+      ? templates.find((t) => t.key === "blank_custom")
+      : templates.find((t) => t.key === "monthly_coa_performance")) ??
+    templates[0]!;
   return {
     placeholders: BROADCAST_PLACEHOLDERS,
-    audiencePresets: listAudiencePresetMeta(),
-    templates: BROADCAST_TEMPLATES,
+    audiencePresets,
+    templates,
     defaultTemplateKey: defaultTemplate.key,
     /** @deprecated prefer templates[] — kept for older clients */
     defaultSubject: defaultTemplate.subject,
@@ -475,7 +611,10 @@ export async function resolveAudience(
   input: ResolveAudienceInput,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
+  assertIremboBroadcastGuardrails(actor, {
+    audiencePreset: input.audienceFilter.preset,
+  });
   const recipients = await resolveRecipients(
     actor,
     periodFromInput(input),
@@ -497,10 +636,13 @@ export async function previewBroadcast(
   input: PreviewBroadcastInput,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const filter: AudienceFilterInput = input.audienceFilter ?? {
-    preset: "active_coas",
+    preset: isIremboPartner(actor.role) ? "active_admins" : "active_coas",
   };
+  assertIremboBroadcastGuardrails(actor, {
+    audiencePreset: filter.preset,
+  });
   const recipients = await resolveRecipients(
     actor,
     periodFromInput(input),
@@ -544,7 +686,12 @@ export async function createBroadcast(
   input: CreateBroadcastInput,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
+  const templateKey = input.templateKey ?? "monthly_coa_performance";
+  assertIremboBroadcastGuardrails(actor, {
+    audiencePreset: input.audienceFilter.preset,
+    templateKey,
+  });
   const period = periodFromInput(input);
   const recipients = await resolveRecipients(
     actor,
@@ -555,13 +702,35 @@ export async function createBroadcast(
     throw errors.badRequest("No recipients match this audience filter");
   }
 
+  const attachmentIds = [...new Set(input.attachmentIds ?? [])];
+  if (attachmentIds.length > MAX_BROADCAST_ATTACHMENTS) {
+    throw errors.badRequest(
+      `At most ${MAX_BROADCAST_ATTACHMENTS} attachments are allowed`,
+    );
+  }
+
   const campaign = await prisma.$transaction(async (tx) => {
+    if (attachmentIds.length > 0) {
+      const attachments = await tx.broadcastAttachment.findMany({
+        where: {
+          id: { in: attachmentIds },
+          uploadedByUserId: actor.id,
+          campaignId: null,
+        },
+      });
+      if (attachments.length !== attachmentIds.length) {
+        throw errors.badRequest(
+          "One or more attachments are missing or already linked",
+        );
+      }
+    }
+
     const created = await tx.broadcastCampaign.create({
       data: {
         createdByUserId: actor.id,
         subject: input.subject.trim(),
         bodyTemplate: input.bodyTemplate.trim(),
-        templateKey: input.templateKey ?? "monthly_coa_performance",
+        templateKey,
         audienceFilter: input.audienceFilter as Prisma.InputJsonValue,
         month: period.month,
         periodType: period.periodType,
@@ -570,6 +739,17 @@ export async function createBroadcast(
         totalRecipients: recipients.length,
       },
     });
+
+    if (attachmentIds.length > 0) {
+      await tx.broadcastAttachment.updateMany({
+        where: {
+          id: { in: attachmentIds },
+          uploadedByUserId: actor.id,
+          campaignId: null,
+        },
+        data: { campaignId: created.id },
+      });
+    }
 
     for (const recipient of recipients) {
       const subject = renderTemplate(input.subject, recipient.vars);
@@ -608,8 +788,26 @@ export async function createBroadcast(
     where: { id: campaign.id },
     include: {
       createdBy: { select: { id: true, name: true, email: true } },
+      attachments: {
+        select: {
+          id: true,
+          fileName: true,
+          contentType: true,
+          sizeBytes: true,
+          createdAt: true,
+        },
+      },
     },
   });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "broadcast.created",
+    objectType: "BroadcastCampaign",
+    objectId: campaign.id,
+    summary: `${actor.name} queued broadcast "${full.subject}" to ${full.totalRecipients} recipients`,
+  });
+
   return toPublicCampaign(full);
 }
 
@@ -617,12 +815,23 @@ export async function listBroadcasts(
   query: ListBroadcastsQuery,
   actor: AuthUser,
 ) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
+  const where = campaignScopeWhere(actor);
   const [total, rows] = await Promise.all([
-    prisma.broadcastCampaign.count(),
+    prisma.broadcastCampaign.count({ where }),
     prisma.broadcastCampaign.findMany({
+      where,
       include: {
         createdBy: { select: { id: true, name: true, email: true } },
+        attachments: {
+          select: {
+            id: true,
+            fileName: true,
+            contentType: true,
+            sizeBytes: true,
+            createdAt: true,
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
       skip: (query.page - 1) * query.pageSize,
@@ -641,15 +850,56 @@ export async function listBroadcasts(
 }
 
 export async function getBroadcast(id: string, actor: AuthUser) {
-  assertHo(actor);
-  const row = await prisma.broadcastCampaign.findUnique({
-    where: { id },
+  assertBroadcastAccess(actor);
+  const row = await prisma.broadcastCampaign.findFirst({
+    where: { id, ...campaignScopeWhere(actor) },
     include: {
       createdBy: { select: { id: true, name: true, email: true } },
+      attachments: {
+        select: {
+          id: true,
+          fileName: true,
+          contentType: true,
+          sizeBytes: true,
+          createdAt: true,
+        },
+      },
     },
   });
   if (!row) throw errors.notFound("Campaign not found");
   return toPublicCampaign(row);
+}
+
+function mapDeliveryRow(d: {
+  id: string;
+  toEmail: string;
+  subject: string;
+  status: string;
+  attempts: number;
+  errorMessage: string | null;
+  sentAt: Date | null;
+  payload: unknown;
+  toUser: { id: string; name: string; role: string };
+}) {
+  const payload =
+    d.payload && typeof d.payload === "object" && !Array.isArray(d.payload)
+      ? (d.payload as Record<string, unknown>)
+      : {};
+  return {
+    id: d.id,
+    toEmail: d.toEmail,
+    subject: d.subject,
+    status: d.status,
+    attempts: d.attempts,
+    errorMessage: d.errorMessage ?? undefined,
+    sentAt: d.sentAt?.toISOString(),
+    toUser: d.toUser,
+    body: typeof payload.body === "string" ? payload.body : undefined,
+    recipientRole:
+      typeof payload.recipientRole === "string"
+        ? payload.recipientRole
+        : d.toUser.role,
+  };
 }
 
 export async function listDeliveries(
@@ -657,12 +907,8 @@ export async function listDeliveries(
   query: ListDeliveriesQuery,
   actor: AuthUser,
 ) {
-  assertHo(actor);
-  const campaign = await prisma.broadcastCampaign.findUnique({
-    where: { id: campaignId },
-    select: { id: true },
-  });
-  if (!campaign) throw errors.notFound("Campaign not found");
+  assertBroadcastAccess(actor);
+  await requireVisibleCampaign(campaignId, actor);
 
   const where = { campaignId };
   const [total, rows] = await Promise.all([
@@ -687,28 +933,7 @@ export async function listDeliveries(
   ]);
 
   return {
-    data: rows.map((d) => {
-      const payload =
-        d.payload && typeof d.payload === "object" && !Array.isArray(d.payload)
-          ? (d.payload as Record<string, unknown>)
-          : {};
-      return {
-        id: d.id,
-        toEmail: d.toEmail,
-        subject: d.subject,
-        status: d.status,
-        attempts: d.attempts,
-        errorMessage: d.errorMessage ?? undefined,
-        sentAt: d.sentAt?.toISOString(),
-        toUser: d.toUser,
-        body:
-          typeof payload.body === "string" ? payload.body : undefined,
-        recipientRole:
-          typeof payload.recipientRole === "string"
-            ? payload.recipientRole
-            : d.toUser.role,
-      };
-    }),
+    data: rows.map(mapDeliveryRow),
     meta: {
       page: query.page,
       pageSize: query.pageSize,
@@ -718,9 +943,104 @@ export async function listDeliveries(
   };
 }
 
+/** CSV of every delivery for a campaign (name, email, subject, full content, status, date). */
+export async function exportDeliveriesCsv(
+  campaignId: string,
+  actor: AuthUser,
+): Promise<{ filename: string; csv: string }> {
+  assertBroadcastAccess(actor);
+  const campaign = await requireVisibleCampaign(campaignId, actor);
+
+  const rows = await prisma.broadcastDelivery.findMany({
+    where: { campaignId },
+    select: {
+      id: true,
+      toEmail: true,
+      subject: true,
+      status: true,
+      attempts: true,
+      errorMessage: true,
+      sentAt: true,
+      payload: true,
+      toUser: { select: { id: true, name: true, role: true } },
+    },
+    orderBy: { createdAt: "asc" },
+    take: 20_000,
+  });
+
+  const header = [
+    "name",
+    "email",
+    "subject",
+    "content",
+    "status",
+    "sentAt",
+    "errorMessage",
+  ].join(",");
+
+  const escape = (value: string | number | undefined | null) => {
+    const raw = value == null ? "" : String(value);
+    if (/[",\n\r]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
+    return raw;
+  };
+
+  const lines = rows.map((row) => {
+    const mapped = mapDeliveryRow(row);
+    const payload =
+      row.payload &&
+      typeof row.payload === "object" &&
+      !Array.isArray(row.payload)
+        ? (row.payload as Record<string, unknown>)
+        : {};
+    const vars =
+      payload.vars &&
+      typeof payload.vars === "object" &&
+      !Array.isArray(payload.vars)
+        ? (payload.vars as Record<string, string>)
+        : {};
+    // Prefer stored personalized body; otherwise re-render the full campaign template.
+    const fullBody =
+      (typeof mapped.body === "string" && mapped.body.trim()
+        ? mapped.body
+        : null) ??
+      (Object.keys(vars).length
+        ? renderTemplate(campaign.bodyTemplate, vars)
+        : campaign.bodyTemplate);
+
+    return [
+      escape(mapped.toUser.name),
+      escape(mapped.toEmail),
+      escape(mapped.subject),
+      escape(fullBody),
+      escape(mapped.status),
+      escape(mapped.sentAt),
+      escape(mapped.errorMessage),
+    ].join(",");
+  });
+
+  const safeName = campaign.subject
+    .replace(/[^a-zA-Z0-9-_]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 40);
+  return {
+    filename: `broadcast-${safeName || campaign.id}-deliveries.csv`,
+    // BOM helps Excel keep UTF-8 and multiline quoted cells intact.
+    csv: `\uFEFF${header}\n${lines.join("\n")}\n`,
+  };
+}
+
 export async function processCampaign(campaignId: string) {
   const campaign = await prisma.broadcastCampaign.findUnique({
     where: { id: campaignId },
+    include: {
+      attachments: {
+        select: {
+          storageKey: true,
+          fileName: true,
+          contentType: true,
+        },
+      },
+    },
   });
   if (!campaign) return;
   if (campaign.status === "completed" || campaign.status === "cancelled") {
@@ -734,6 +1054,32 @@ export async function processCampaign(campaignId: string) {
       startedAt: campaign.startedAt ?? new Date(),
     },
   });
+
+  let mailAttachments: MailAttachment[] = [];
+  if (campaign.attachments.length > 0) {
+    try {
+      mailAttachments = await Promise.all(
+        campaign.attachments.map(async (att) => ({
+          filename: att.fileName,
+          contentType: att.contentType,
+          content: await getObjectBuffer(att.storageKey),
+        })),
+      );
+    } catch (err) {
+      logger.error(
+        { err, campaignId },
+        "Failed to load broadcast attachments from storage",
+      );
+      await prisma.broadcastCampaign.update({
+        where: { id: campaignId },
+        data: {
+          status: "failed",
+          completedAt: new Date(),
+        },
+      });
+      return;
+    }
+  }
 
   let processed = 0;
   for (;;) {
@@ -771,7 +1117,12 @@ export async function processCampaign(campaignId: string) {
           bodyText: body,
           eyebrow: "Official correspondence",
         });
-        const result = await sendMail(mail);
+        const result = await sendMail({
+          ...mail,
+          ...(mailAttachments.length > 0
+            ? { attachments: mailAttachments }
+            : {}),
+        });
         if (!result.delivered) {
           await prisma.broadcastDelivery.update({
             where: { id: delivery.id },
@@ -830,7 +1181,7 @@ export async function processCampaign(campaignId: string) {
 }
 
 export async function listSelectableUsers(actor: AuthUser) {
-  assertHo(actor);
+  assertBroadcastAccess(actor);
   const rows = await prisma.user.findMany({
     where: { status: "active" },
     select: {

@@ -37,6 +37,11 @@ const envSchema = z.object({
   PASSWORD_RESET_TTL: z.string().default("1h"),
   /** Lifetime of the set-password link emailed when an admin creates a user. */
   PASSWORD_INVITE_TTL: z.string().default("3d"),
+  /**
+   * Lifetime of the signed visit confirm/dispute link emailed to agents.
+   * Agents can still respond in the portal while the visit is pending.
+   */
+  VISIT_CONFIRM_TTL: z.string().default("14d"),
   /** Max GPS distance (meters) from agent registered location before flagging. */
   GPS_DISTANCE_METERS: z.coerce.number().int().positive().default(10),
   /**

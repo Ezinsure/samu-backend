@@ -11,16 +11,33 @@ export const AUDIENCE_PRESET_KEYS = [
   "coa_zero_performance",
   "coa_positive_performance",
   "coa_at_risk",
+  "coa_below_percent",
+  "coa_above_percent",
   "active_tcs",
+  "active_admins",
+  "certified_agents",
   "all_active_users",
   "selected_users",
 ] as const;
+
+/** Presets Irembo partners may use (server-enforced). */
+export const IREMBO_AUDIENCE_PRESET_KEYS = [
+  "active_admins",
+  "certified_agents",
+] as const;
+
+/** Templates Irembo partners may use (server-enforced). */
+export const IREMBO_TEMPLATE_KEYS = ["blank_custom"] as const;
 
 export const audienceFilterSchema = z
   .object({
     preset: z.enum(AUDIENCE_PRESET_KEYS),
     /** Required when preset === selected_users */
     userIds: z.array(z.string().trim().min(1)).max(500).optional(),
+    /** Required when preset === coa_below_percent (overall % strictly less than). */
+    maxPercent: z.number().min(0).max(100).optional(),
+    /** Required when preset === coa_above_percent (overall % strictly greater than). */
+    minPercent: z.number().min(0).max(100).optional(),
   })
   .superRefine((val, ctx) => {
     if (val.preset === "selected_users" && !(val.userIds && val.userIds.length)) {
@@ -28,6 +45,20 @@ export const audienceFilterSchema = z
         code: z.ZodIssueCode.custom,
         message: "Select at least one user for this audience",
         path: ["userIds"],
+      });
+    }
+    if (val.preset === "coa_below_percent" && val.maxPercent == null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Enter a maximum overall % (e.g. 5 for under 5%)",
+        path: ["maxPercent"],
+      });
+    }
+    if (val.preset === "coa_above_percent" && val.minPercent == null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Enter a minimum overall % (e.g. 80 for above 80%)",
+        path: ["minPercent"],
       });
     }
   });
@@ -98,6 +129,8 @@ export const createBroadcastSchema = periodFieldsSchema.and(
       .max(80)
       .default("monthly_coa_performance"),
     audienceFilter: audienceFilterSchema,
+    /** Previously uploaded attachment ids to link to this campaign. */
+    attachmentIds: z.array(z.string().trim().min(1)).max(5).optional(),
     /** Sample user for validation only — ignored when sending. */
     previewUserId: z.string().trim().min(1).optional(),
     sendNow: z.boolean().default(true),

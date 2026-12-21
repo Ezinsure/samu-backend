@@ -171,7 +171,8 @@ export async function consumeUnits(
         status: { in: AVAILABLE_STATUSES },
         holderUserId: unit.holderUserId,
       },
-      data: { status: "sold" },
+      // Clear holder so sold units never mix into "her stock" holder filters.
+      data: { status: "sold", holderUserId: null },
     });
     if (updated.count !== 1) {
       throw errors.conflict(
@@ -354,6 +355,229 @@ export async function customerReturnUnit(
     serial: unit.serial,
     status: "returned_by_customer" as const,
     type: { id: unit.type.id, key: unit.type.key, label: unit.type.label },
+  };
+}
+
+/**
+ * Replace a customer device: new unit leaves holder stock (sold via replacement
+ * movement), old unit (or pre-system serial) enters returned_by_customer for
+ * Admin faulty confirmation. Both share replacementId.
+ */
+export async function replaceUnit(
+  input: {
+    newUnitId: string;
+    oldUnitId?: string;
+    oldSerialManual?: string;
+    clientRefType?: "coa_evidence_client" | "sale";
+    clientRefId?: string;
+    note?: string;
+  },
+  actor: AuthUser,
+  meta?: RequestMeta,
+) {
+  const newUnit = await prisma.stockUnit.findUnique({
+    where: { id: input.newUnitId },
+    include: { type: true },
+  });
+  if (!newUnit) throw errors.notFound("New stock unit not found");
+  if (newUnit.status !== "with_holder" || !newUnit.holderUserId) {
+    throw errors.badRequest("New unit must be in your hand (with holder)");
+  }
+  if (!isAdmin(actor) && newUnit.holderUserId !== actor.id) {
+    throw errors.forbidden("New unit is not in your stock");
+  }
+
+  let oldUnit =
+    input.oldUnitId
+      ? await prisma.stockUnit.findUnique({
+          where: { id: input.oldUnitId },
+          include: { type: true },
+        })
+      : null;
+  if (input.oldUnitId && !oldUnit) {
+    throw errors.notFound("Old stock unit not found");
+  }
+  if (oldUnit && oldUnit.status !== "sold") {
+    throw errors.badRequest("Only a sold unit can be replaced");
+  }
+
+  const saleMovement = oldUnit
+    ? await prisma.stockMovement.findFirst({
+        where: { unitId: oldUnit.id, type: { in: ["sale", "replacement"] } },
+        orderBy: { createdAt: "desc" },
+      })
+    : null;
+
+  const holderId = newUnit.holderUserId;
+  if (oldUnit) {
+    const oldHolder = oldUnit.holderUserId ?? saleMovement?.fromHolderId;
+    if (!isAdmin(actor) && oldHolder && oldHolder !== actor.id) {
+      throw errors.forbidden("You can only replace devices from your own sales");
+    }
+  }
+
+  const replacementId = `repl_${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+  const note = input.note?.trim() || null;
+  const refType =
+    input.clientRefType ?? saleMovement?.refType ?? undefined;
+  const refId = input.clientRefId ?? saleMovement?.refId ?? undefined;
+
+  const result = await prisma.$transaction(async (tx) => {
+    const updatedNew = await tx.stockUnit.updateMany({
+      where: {
+        id: newUnit.id,
+        status: "with_holder",
+        holderUserId: holderId,
+      },
+      data: {
+        status: "sold",
+        holderUserId: null,
+        replacementId,
+      },
+    });
+    if (updatedNew.count !== 1) {
+      throw errors.conflict("New unit changed during replace; refresh and retry");
+    }
+
+    await tx.stockMovement.create({
+      data: {
+        unitId: newUnit.id,
+        type: "replacement",
+        fromHolderId: holderId,
+        toHolderId: null,
+        actorUserId: actor.id,
+        reasonCode: "device_replacement",
+        note: note ?? "Replacement outbound to customer",
+        refType: refType ?? null,
+        refId: refId ?? null,
+      },
+    });
+
+    let oldUnitId = oldUnit?.id;
+    let oldSerial = oldUnit?.serial;
+
+    if (oldUnit) {
+      const updatedOld = await tx.stockUnit.updateMany({
+        where: { id: oldUnit.id, status: "sold" },
+        data: {
+          status: "returned_by_customer",
+          holderUserId: holderId,
+          replacementId,
+          notes: note ?? oldUnit.notes,
+          condition: oldUnit.condition ?? "faulty_replacement",
+        },
+      });
+      if (updatedOld.count !== 1) {
+        throw errors.conflict("Old unit changed during replace; refresh and retry");
+      }
+      await tx.stockMovement.create({
+        data: {
+          unitId: oldUnit.id,
+          type: "customer_return",
+          fromHolderId: null,
+          toHolderId: holderId,
+          actorUserId: actor.id,
+          reasonCode: "faulty",
+          note: note ?? "Returned via replacement — awaiting Admin faulty confirm",
+          refType: refType ?? null,
+          refId: refId ?? null,
+        },
+      });
+      await tx.stockMovement.create({
+        data: {
+          unitId: oldUnit.id,
+          type: "replacement",
+          fromHolderId: null,
+          toHolderId: holderId,
+          actorUserId: actor.id,
+          reasonCode: "device_replacement",
+          note: `Replaced by ${newUnit.serial}`,
+          refType: refType ?? null,
+          refId: refId ?? null,
+        },
+      });
+    } else if (input.oldSerialManual) {
+      const serial = input.oldSerialManual.trim().toUpperCase().replace(/\s+/g, "");
+      const clash = await tx.stockUnit.findFirst({
+        where: { typeId: newUnit.typeId, serial },
+      });
+      if (clash) {
+        throw errors.conflict(
+          `Serial ${serial} already exists in stock — use that unit as oldUnitId`,
+        );
+      }
+      const created = await tx.stockUnit.create({
+        data: {
+          typeId: newUnit.typeId,
+          serial,
+          status: "returned_by_customer",
+          holderUserId: holderId,
+          replacementId,
+          condition: "faulty_replacement",
+          notes:
+            note ??
+            "Pre-system device returned via replacement — awaiting Admin faulty confirm",
+        },
+      });
+      oldUnitId = created.id;
+      oldSerial = created.serial;
+      await tx.stockMovement.create({
+        data: {
+          unitId: created.id,
+          type: "customer_return",
+          fromHolderId: null,
+          toHolderId: holderId,
+          actorUserId: actor.id,
+          reasonCode: "faulty",
+          note: note ?? "Pre-system return via replacement",
+          refType: refType ?? null,
+          refId: refId ?? null,
+        },
+      });
+      await tx.stockMovement.create({
+        data: {
+          unitId: created.id,
+          type: "replacement",
+          fromHolderId: null,
+          toHolderId: holderId,
+          actorUserId: actor.id,
+          reasonCode: "device_replacement",
+          note: `Replaced by ${newUnit.serial}`,
+          refType: refType ?? null,
+          refId: refId ?? null,
+        },
+      });
+    }
+
+    return { oldUnitId: oldUnitId!, oldSerial: oldSerial! };
+  });
+
+  await writeAuditLog({
+    actorUserId: actor.id,
+    action: "stock.replace",
+    objectType: "stock_unit",
+    objectId: newUnit.id,
+    summary: `${actor.name} replaced ${result.oldSerial} with ${newUnit.serial} (${replacementId}).`,
+    ip: meta?.ip,
+    userAgent: meta?.userAgent,
+  });
+
+  return {
+    replacementId,
+    newUnit: {
+      id: newUnit.id,
+      serial: newUnit.serial,
+      status: "sold" as const,
+    },
+    oldUnit: {
+      id: result.oldUnitId,
+      serial: result.oldSerial,
+      status: "returned_by_customer" as const,
+    },
+    message:
+      "Replacement recorded. New unit is with the client; old unit awaits Admin confirmation into the faulty queue.",
   };
 }
 

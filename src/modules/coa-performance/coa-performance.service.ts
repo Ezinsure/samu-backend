@@ -9,6 +9,7 @@ import {
 import type { AuthUser } from "../../types/express.js";
 import {
   ensureCoaMetricCatalog,
+  listEnabledMetricsCatalog,
   listMetrics,
 } from "../coa-metrics/coa-metrics.service.js";
 import {
@@ -29,6 +30,7 @@ import {
   CLIENT_GEO_REQUIREMENTS,
   type AdminEvidenceQuery,
   type CreatePerformanceEntryInput,
+  type EnrichLegacyEvidenceInput,
   type UpdateEvidenceClientInput,
 } from "./coa-performance.schemas.js";
 import { PARTNER_EZINSURE } from "../partners/partners.schemas.js";
@@ -308,12 +310,14 @@ function assertHoStaff(viewer: AuthUser) {
   if (!isHoStaff(viewer.role)) throw errors.forbidden();
 }
 
-/** Admin national board: every active COA vs shared enabled metrics for a month. */
-export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
-  assertHoStaff(viewer);
+/**
+ * COA month board (no RBAC). Used by Admin report (after HO check) and by
+ * broadcast audience resolve so Irembo partners can email COA presets.
+ */
+export async function loadCoaMonthReport(month?: string) {
   const period =
     month && /^\d{4}-\d{2}$/.test(month) ? month : currentUtcMonth();
-  const metrics = await listMetrics(viewer, { includeDisabled: false });
+  const metrics = await listEnabledMetricsCatalog();
   const enabled = metrics.filter((m) => m.enabled);
 
   const coas = await prisma.user.findMany({
@@ -454,8 +458,14 @@ export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
   };
 }
 
+/** Admin national board: every active COA vs shared enabled metrics for a month. */
+export async function getAdminMonthReport(viewer: AuthUser, month?: string) {
+  assertHoStaff(viewer);
+  return loadCoaMonthReport(month);
+}
+
 export function adminReportToCsv(
-  report: Awaited<ReturnType<typeof getAdminMonthReport>>,
+  report: Awaited<ReturnType<typeof loadCoaMonthReport>>,
 ): string {
   const metricKeys = report.metrics.map((m) => m.key);
   const header = [
@@ -1476,10 +1486,379 @@ export async function updateEvidenceClient(
   };
 }
 
+/**
+ * Convert a legacy file-only smartphone entry into a structured client row
+ * by attaching name/phone and consuming one on-hand smartphone from the COA.
+ */
+export async function enrichLegacyEvidence(
+  entryId: string,
+  input: EnrichLegacyEvidenceInput,
+  actor: AuthUser,
+) {
+  if (!canActAsCoa(actor.role)) throw errors.forbidden();
+
+  const entry = await prisma.coaPerformanceEntry.findUnique({
+    where: { id: entryId },
+    include: {
+      metric: { select: { key: true, label: true } },
+      clientRows: { select: { id: true }, take: 1 },
+      files: { select: { id: true }, take: 1 },
+    },
+  });
+  if (!entry) throw errors.notFound("Evidence entry not found");
+  if (entry.coaUserId !== actor.id && actor.role !== "ADMIN") {
+    throw errors.forbidden();
+  }
+  if (entry.metric.key !== "smartphone_installments") {
+    throw errors.badRequest(
+      "Only legacy smartphone evidence can be enriched this way",
+    );
+  }
+  if (entry.clientRows.length > 0) {
+    throw errors.badRequest("This entry already has client details");
+  }
+  if (entry.files.length === 0) {
+    throw errors.badRequest("No legacy file evidence found on this entry");
+  }
+
+  const holderUserId = entry.coaUserId;
+  const fullName = input.fullName.trim();
+  const phone = input.phone.trim();
+
+  const entryAfter = await prisma.$transaction(async (tx) => {
+    const unit = await tx.stockUnit.findUnique({
+      where: { id: input.stockUnitId },
+      include: { type: true },
+    });
+    if (!unit || unit.type.key !== "smartphone") {
+      throw errors.badRequest("Pick a smartphone from the COA's on-hand stock");
+    }
+    if (unit.status !== "with_holder" || unit.holderUserId !== holderUserId) {
+      throw errors.badRequest(
+        "That smartphone is not currently held by the COA who logged this evidence",
+      );
+    }
+
+    const attrs =
+      unit.attributes &&
+      typeof unit.attributes === "object" &&
+      !Array.isArray(unit.attributes)
+        ? (unit.attributes as Record<string, unknown>)
+        : {};
+
+    const row = await tx.coaEvidenceClient.create({
+      data: {
+        entryId: entry.id,
+        fullName,
+        phone,
+        stockUnitIds: [unit.id],
+        completionStatus: "complete",
+        data: {
+          smartphoneSerial: unit.serial,
+          brand: typeof attrs.brand === "string" ? attrs.brand : undefined,
+          model: typeof attrs.model === "string" ? attrs.model : undefined,
+          enrichedFromLegacyFile: true,
+        } as Prisma.InputJsonValue,
+      },
+    });
+
+    await consumeUnits(tx, {
+      unitIds: [unit.id],
+      actor,
+      refType: "coa_evidence_client",
+      refId: row.id,
+      requiredHolderId: holderUserId,
+      note: `${entry.metric.label} · legacy enrich`,
+    });
+
+    return entry.id;
+  });
+
+  const refreshed = await prisma.coaPerformanceEntry.findUniqueOrThrow({
+    where: { id: entryAfter },
+    include: {
+      metric: {
+        select: { key: true, label: true, evidenceType: true },
+      },
+      clientRows: { orderBy: { createdAt: "desc" } },
+      files: true,
+      _count: { select: { clientRows: true, files: true } },
+    },
+  });
+
+  return toPublicEntry(refreshed);
+}
+
+type AdminEvidenceListResult = {
+  month: string;
+  kind: "clients" | "applicants" | "recruits" | "files";
+  data: Array<{
+    id: string;
+    fullName: string;
+    phone?: string;
+    email?: string;
+    nidNumber?: string;
+    accountRef?: string;
+    simNumber?: string;
+    variantKey?: string;
+    completionStatus: string;
+    createdAt: string;
+    metricKey: string;
+    metricLabel: string;
+    month: string;
+    coa: {
+      id: string;
+      name: string;
+      email: string;
+      workingDistrict?: string;
+    };
+    district?: string;
+    contractStorageKeys: string[];
+    data?: Record<string, unknown>;
+  }>;
+  meta: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
+};
+
+async function listEzinsureApplicantsAsEvidence(
+  period: string,
+  query: AdminEvidenceQuery,
+  search: string | undefined,
+): Promise<AdminEvidenceListResult> {
+  const where: Prisma.PartnerApplicantWhereInput = {
+    partnerKey: PARTNER_EZINSURE,
+    month: period,
+    ...(query.coaUserId ? { loggedByUserId: query.coaUserId } : {}),
+    ...(search
+      ? {
+          OR: [
+            { fullName: { contains: search, mode: "insensitive" } },
+            { phone: { contains: search, mode: "insensitive" } },
+            { email: { contains: search, mode: "insensitive" } },
+            { nidNumber: { contains: search, mode: "insensitive" } },
+            { district: { contains: search, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+  };
+
+  const [total, rows] = await Promise.all([
+    prisma.partnerApplicant.count({ where }),
+    prisma.partnerApplicant.findMany({
+      where,
+      include: {
+        loggedBy: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            workingDistrict: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
+  ]);
+
+  return {
+    month: period,
+    kind: "applicants",
+    data: rows.map((row) => ({
+      id: row.id,
+      fullName: row.fullName,
+      phone: row.phone ?? undefined,
+      email: row.email ?? undefined,
+      nidNumber: row.nidNumber ?? undefined,
+      accountRef: row.externalRef ?? undefined,
+      completionStatus:
+        row.verificationStatus === "verified" ? "complete" : "incomplete",
+      createdAt: row.createdAt.toISOString(),
+      metricKey: "ezinsure_agents_applied",
+      metricLabel: "Ezinsure agents applied",
+      month: row.month,
+      coa: {
+        id: row.loggedBy.id,
+        name: row.loggedBy.name,
+        email: row.loggedBy.email,
+        workingDistrict: row.loggedBy.workingDistrict ?? undefined,
+      },
+      district: row.district ?? undefined,
+      contractStorageKeys: [],
+      data: { verificationStatus: row.verificationStatus },
+    })),
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
+  };
+}
+
+async function listIremboRecruitsAsEvidence(
+  period: string,
+  query: AdminEvidenceQuery,
+  search: string | undefined,
+): Promise<AdminEvidenceListResult> {
+  const { start, end } = monthBounds(period);
+  const where: Prisma.AgentWhereInput = {
+    recruitedByUserId: query.coaUserId
+      ? query.coaUserId
+      : { not: null },
+    createdAt: { gte: start, lt: end },
+    ...(search
+      ? {
+          OR: [
+            { name: { contains: search, mode: "insensitive" } },
+            { phone: { contains: search, mode: "insensitive" } },
+            { email: { contains: search, mode: "insensitive" } },
+            { code: { contains: search, mode: "insensitive" } },
+            { geoDistrict: { contains: search, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+  };
+
+  const [total, rows] = await Promise.all([
+    prisma.agent.count({ where }),
+    prisma.agent.findMany({
+      where,
+      include: {
+        recruitedBy: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            workingDistrict: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
+  ]);
+
+  return {
+    month: period,
+    kind: "recruits",
+    data: rows.map((row) => ({
+      id: row.id,
+      fullName: row.name,
+      phone: row.phone,
+      email: row.email ?? undefined,
+      accountRef: row.code,
+      completionStatus: "complete",
+      createdAt: row.createdAt.toISOString(),
+      metricKey: "irembo_agents_applied",
+      metricLabel: "Irembo agents applied",
+      month: period,
+      coa: {
+        id: row.recruitedBy?.id ?? "",
+        name: row.recruitedBy?.name ?? "—",
+        email: row.recruitedBy?.email ?? "",
+        workingDistrict: row.recruitedBy?.workingDistrict ?? undefined,
+      },
+      district: row.geoDistrict,
+      contractStorageKeys: [],
+      data: { status: row.status },
+    })),
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
+  };
+}
+
+async function listMetricFilesAsEvidence(
+  period: string,
+  metric: { key: string; label: string },
+  query: AdminEvidenceQuery,
+  search: string | undefined,
+): Promise<AdminEvidenceListResult> {
+  const where: Prisma.CoaEvidenceFileWhereInput = {
+    entry: {
+      month: period,
+      metric: { key: metric.key },
+      ...(query.coaUserId ? { coaUserId: query.coaUserId } : {}),
+    },
+    ...(search
+      ? {
+          OR: [
+            { originalName: { contains: search, mode: "insensitive" } },
+            { contentType: { contains: search, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+  };
+
+  const [total, rows] = await Promise.all([
+    prisma.coaEvidenceFile.count({ where }),
+    prisma.coaEvidenceFile.findMany({
+      where,
+      include: {
+        entry: {
+          include: {
+            coa: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                workingDistrict: true,
+              },
+            },
+            metric: { select: { key: true, label: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+    }),
+  ]);
+
+  return {
+    month: period,
+    kind: "files",
+    data: rows.map((row) => ({
+      id: row.id,
+      fullName: row.originalName,
+      accountRef: row.contentType,
+      completionStatus: "complete",
+      createdAt: row.createdAt.toISOString(),
+      metricKey: row.entry.metric.key,
+      metricLabel: row.entry.metric.label,
+      month: row.entry.month,
+      coa: {
+        id: row.entry.coa.id,
+        name: row.entry.coa.name,
+        email: row.entry.coa.email,
+        workingDistrict: row.entry.coa.workingDistrict ?? undefined,
+      },
+      contractStorageKeys: [row.storageKey],
+      data: { storageKey: row.storageKey, sizeBytes: row.sizeBytes },
+    })),
+    meta: {
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+      totalPages: total === 0 ? 0 : Math.ceil(total / query.pageSize),
+    },
+  };
+}
+
 export async function listAdminEvidence(
   viewer: AuthUser,
   query: AdminEvidenceQuery,
-) {
+): Promise<AdminEvidenceListResult> {
   assertHoStaff(viewer);
 
   const period =
@@ -1487,6 +1866,28 @@ export async function listAdminEvidence(
       ? query.month
       : currentUtcMonth();
   const search = query.search?.trim();
+
+  // Ezinsure applicants live on PartnerApplicant (progress counts that table).
+  if (query.metricKey === "ezinsure_agents_applied") {
+    return listEzinsureApplicantsAsEvidence(period, query, search);
+  }
+
+  // Irembo recruits are Agent rows linked by recruitedByUserId + createdAt.
+  if (query.metricKey === "irembo_agents_applied") {
+    return listIremboRecruitsAsEvidence(period, query, search);
+  }
+
+  const metric = query.metricKey
+    ? await prisma.coaMetric.findFirst({
+        where: { key: query.metricKey },
+        select: { key: true, label: true, evidenceType: true },
+      })
+    : null;
+
+  // File-upload metrics: surface uploaded files rather than empty client tables.
+  if (metric?.evidenceType === "file_upload") {
+    return listMetricFilesAsEvidence(period, metric, query, search);
+  }
 
   const where: Prisma.CoaEvidenceClientWhereInput = {
     entry: {
@@ -1549,6 +1950,7 @@ export async function listAdminEvidence(
 
   return {
     month: period,
+    kind: "clients" as const,
     data: rows.map((row) => {
       const data =
         row.data && typeof row.data === "object" && !Array.isArray(row.data)

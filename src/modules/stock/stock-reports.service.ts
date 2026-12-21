@@ -36,6 +36,7 @@ const STATUS_LABEL: Record<StockUnitStatus, string> = {
   in_transit: "In transit",
   with_holder: "With field holders",
   sold: "With clients",
+  replaced_out: "Replaced out",
   returned_by_customer: "Returned by customer",
   damaged: "Faulty / damaged",
   returned_to_supplier: "Returned to supplier",
@@ -940,12 +941,22 @@ type SalesReportRow = {
     simNumber?: string;
     variantKey?: string;
     entryId: string;
+    gpsLat?: number;
+    gpsLng?: number;
+    hasGpsPhoto?: boolean;
+    evidenceFiles?: Array<{
+      id: string;
+      originalName: string;
+      contentType: string;
+    }>;
   } | null;
   refType?: string;
   refId?: string;
   note?: string;
   /** stock = consumed unit; commercial_sale / legacy_evidence = pre-stock-link records */
   source: "stock" | "commercial_sale" | "legacy_evidence";
+  /** Present for legacy_evidence so the sold sheet can open the proof file. */
+  evidenceFileId?: string;
 };
 
 function matchesSearch(
@@ -1088,6 +1099,22 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
             simNumber: true,
             variantKey: true,
             entryId: true,
+            gpsLat: true,
+            gpsLng: true,
+            gpsPhotoKey: true,
+            entry: {
+              select: {
+                files: {
+                  select: {
+                    id: true,
+                    originalName: true,
+                    contentType: true,
+                  },
+                  orderBy: { createdAt: "asc" },
+                  take: 8,
+                },
+              },
+            },
           },
         })
       : Promise.resolve([]),
@@ -1132,6 +1159,14 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
           simNumber: evidenceClient.simNumber ?? undefined,
           variantKey: evidenceClient.variantKey ?? undefined,
           entryId: evidenceClient.entryId,
+          gpsLat: evidenceClient.gpsLat ?? undefined,
+          gpsLng: evidenceClient.gpsLng ?? undefined,
+          hasGpsPhoto: Boolean(evidenceClient.gpsPhotoKey),
+          evidenceFiles: evidenceClient.entry.files.map((f) => ({
+            id: f.id,
+            originalName: f.originalName,
+            contentType: f.contentType,
+          })),
         }
       : sale
         ? {
@@ -1323,6 +1358,7 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
             ? `Legacy upload: ${entry.files[0].originalName} (serial was not linked to stock)`
             : "Legacy smartphone evidence without stock serial",
           source: "legacy_evidence",
+          evidenceFileId: entry.files[0]?.id,
         });
       }
     }
@@ -1341,8 +1377,14 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
     { typeKey: string; typeLabel: string; count: number }
   >();
   const bySmartphoneModel = new Map<string, number>();
+  const bySource = {
+    stock: 0,
+    commercial_sale: 0,
+    legacy_evidence: 0,
+  };
 
   for (const row of rows) {
+    bySource[row.source] += 1;
     const key = row.type.key;
     const existing = byTypeKey.get(key);
     if (existing) existing.count += 1;
@@ -1371,6 +1413,9 @@ export async function getSalesReport(actor: AuthUser, query: SalesReportQuery) {
     totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
     summary: {
       total,
+      bySource,
+      /** Non-serialized / legacy rows (commercial + file evidence). */
+      nonSerialized: bySource.commercial_sale + bySource.legacy_evidence,
       byType: [...byTypeKey.values()].sort((a, b) =>
         a.typeLabel.localeCompare(b.typeLabel),
       ),

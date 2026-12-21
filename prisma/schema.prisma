@@ -28,6 +28,8 @@ enum UserRole {
   TERRITORY_COORDINATOR
   COMMUNITY_OPPORTUNITY_ASSOCIATE
   AGENT
+  /// Partner portal — Irembo evaluations, visit templates, movement reports.
+  IREMBO_PARTNER
 }
 
 enum UserStatus {
@@ -245,6 +247,8 @@ enum StockUnitStatus {
   in_transit
   with_holder
   sold
+  /// Outbound path for a device replaced at a customer (linked via replacementId).
+  replaced_out
   returned_by_customer
   damaged
   returned_to_supplier
@@ -269,6 +273,7 @@ enum StockMovementType {
   accept
   decline
   sale
+  replacement
   customer_return
   return_to_office
   confirm_return
@@ -367,7 +372,15 @@ model User {
   partnerVerificationRuns PartnerVerificationRun[] @relation("PartnerVerificationRunActor")
   staffFeedbackAuthored   StaffFeedback[]     @relation("StaffFeedbackAuthor")
   broadcastCampaignsCreated BroadcastCampaign[] @relation("BroadcastCampaignCreator")
+  broadcastAttachmentsUploaded BroadcastAttachment[] @relation("BroadcastAttachmentUploader")
   broadcastDeliveries     BroadcastDelivery[] @relation("BroadcastDeliveryRecipient")
+  formTemplatesCreated    FormTemplate[]      @relation("FormTemplateCreator")
+  formResponsesSubmitted  FormResponse[]      @relation("FormResponseSubmitter")
+  evaluationCampaignsCreated EvaluationCampaign[] @relation("EvaluationCampaignCreator")
+  evaluationSubmissions   EvaluationSubmission[] @relation("EvaluationSubmissionAgent")
+  locationMovesRequested  AgentLocationChangeRequest[] @relation("LocationMoveRequester")
+  locationMovesDecided    AgentLocationChangeRequest[] @relation("LocationMoveDecider")
+  notifications           Notification[]               @relation("NotificationRecipient")
 
   @@index([role])
   @@index([status])
@@ -454,6 +467,8 @@ model Agent {
   phone                  String
   email                  String?
   nidMasked              String         @map("nid_masked")
+  /// AES-GCM ciphertext of the full 16-digit NID (base64). Null for legacy rows.
+  nidCiphertext          String?        @map("nid_ciphertext")
   nidVerified            Boolean        @default(false) @map("nid_verified")
   status                 AgentStatus    @default(Candidate)
   reviewStatus           ReviewStatus   @default(accepted) @map("review_status")
@@ -503,6 +518,7 @@ model Agent {
   visits           Visit[]
   supportLogs      SupportLog[]
   trainingAttendance TrainingAttendance[]
+  locationChangeRequests AgentLocationChangeRequest[]
 
   @@index([tcUserId])
   @@index([recruitedByUserId])
@@ -513,6 +529,60 @@ model Agent {
   @@index([geoDistrict])
   @@index([name])
   @@map("agents")
+}
+
+enum LocationChangeStatus {
+  /// Legacy single-step pending (migrated to pending_tc).
+  pending
+  /// Awaiting destination/home TC (L1).
+  pending_tc
+  /// Awaiting Admin final decision (L2), or when no dest TC exists.
+  pending_admin
+  approved
+  rejected
+  cancelled
+}
+
+/// Agent work-location move requiring Admin or destination-district TC approval.
+model AgentLocationChangeRequest {
+  id                 String               @id @default(cuid())
+  agentId            String               @map("agent_id")
+  requestedByUserId  String               @map("requested_by_user_id")
+  status             LocationChangeStatus @default(pending)
+  reason             String?
+
+  fromProvince       String               @map("from_province")
+  fromDistrict       String               @map("from_district")
+  fromSector         String               @map("from_sector")
+  fromCell           String               @map("from_cell")
+  fromVillage        String?              @map("from_village")
+  fromLat            Float                @map("from_lat")
+  fromLng            Float                @map("from_lng")
+  fromTcUserId       String?              @map("from_tc_user_id")
+
+  toProvince         String               @map("to_province")
+  toDistrict         String               @map("to_district")
+  toSector           String               @map("to_sector")
+  toCell             String               @map("to_cell")
+  toVillage          String?              @map("to_village")
+  toLat              Float?               @map("to_lat")
+  toLng              Float?               @map("to_lng")
+
+  decidedByUserId    String?              @map("decided_by_user_id")
+  decidedAt          DateTime?            @map("decided_at")
+  decisionNote       String?              @map("decision_note")
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+
+  agent       Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  requestedBy User  @relation("LocationMoveRequester", fields: [requestedByUserId], references: [id], onDelete: Restrict)
+  decidedBy   User? @relation("LocationMoveDecider", fields: [decidedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([agentId, status])
+  @@index([status, createdAt])
+  @@index([toDistrict, status])
+  @@index([requestedByUserId])
+  @@map("agent_location_change_requests")
 }
 
 /// Shareable registration link for a TC or COA.
@@ -532,30 +602,36 @@ model InviteLink {
 }
 
 model TrainingSession {
-  id          String   @id @default(cuid())
-  title       String?
-  sessionDate DateTime @map("session_date") @db.Date
-  uploadedByUserId String @map("uploaded_by_user_id")
-  createdAt   DateTime @default(now()) @map("created_at")
+  id               String   @id @default(cuid())
+  title            String?
+  sessionDate      DateTime @map("session_date") @db.Date
+  uploadedByUserId String   @map("uploaded_by_user_id")
+  /// Opaque token for authenticated agent check-in links.
+  attendanceToken  String?  @unique @map("attendance_token")
+  /// When false, check-in links reject new attendance.
+  attendanceOpen   Boolean  @default(true) @map("attendance_open")
+  createdAt        DateTime @default(now()) @map("created_at")
 
-  uploadedBy  User @relation("TrainingUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
-  attendance  TrainingAttendance[]
+  uploadedBy User                 @relation("TrainingUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  attendance TrainingAttendance[]
 
   @@index([sessionDate])
   @@map("training_sessions")
 }
 
 model TrainingAttendance {
-  id               String  @id @default(cuid())
-  sessionId        String  @map("session_id")
-  agentId          String? @map("agent_id")
-  email            String
-  attended         Boolean @default(true)
-  followUpNote     String? @map("follow_up_note")
+  id           String   @id @default(cuid())
+  sessionId    String   @map("session_id")
+  agentId      String?  @map("agent_id")
+  email        String
+  attended     Boolean  @default(true)
+  followUpNote String?  @map("follow_up_note")
+  checkedInAt  DateTime? @map("checked_in_at")
 
   session TrainingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   agent   Agent?          @relation(fields: [agentId], references: [id], onDelete: SetNull)
 
+  @@unique([sessionId, agentId])
   @@index([sessionId])
   @@index([agentId])
   @@index([email])
@@ -1289,10 +1365,12 @@ model StockUnit {
   typeId       String          @map("type_id")
   serial       String
   status       StockUnitStatus @default(in_warehouse)
-  /// Null while in warehouse / written off.
+  /// Null while in warehouse / written off / sold.
   holderUserId String?         @map("holder_user_id")
   /// Intake shipment this serial arrived with (null for legacy units).
   intakeBatchId String?        @map("intake_batch_id")
+  /// Shared id linking new outbound unit + old/faulty inbound unit for a replacement.
+  replacementId String?        @map("replacement_id")
   attributes   Json?
   condition    String?
   notes        String?
@@ -1311,6 +1389,7 @@ model StockUnit {
   @@index([holderUserId])
   @@index([serial])
   @@index([intakeBatchId])
+  @@index([replacementId])
   @@map("stock_units")
 }
 
@@ -1552,12 +1631,33 @@ model BroadcastCampaign {
 
   createdBy  User                 @relation("BroadcastCampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   deliveries BroadcastDelivery[]
+  attachments BroadcastAttachment[]
 
   @@index([status, createdAt])
   @@index([createdByUserId])
   @@index([month])
   @@index([periodType])
   @@map("broadcast_campaigns")
+}
+
+/// File attached to a broadcast campaign (uploaded to object storage before send).
+model BroadcastAttachment {
+  id               String   @id @default(cuid())
+  /// Null until the attachment is linked to a created campaign.
+  campaignId       String?  @map("campaign_id")
+  uploadedByUserId String   @map("uploaded_by_user_id")
+  storageKey       String   @map("storage_key")
+  fileName         String   @map("file_name")
+  contentType      String   @map("content_type")
+  sizeBytes        Int      @map("size_bytes")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  campaign   BroadcastCampaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  uploadedBy User               @relation("BroadcastAttachmentUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([campaignId])
+  @@index([uploadedByUserId])
+  @@map("broadcast_attachments")
 }
 
 /// Per-recipient outbox row for broadcast campaigns (email first; SMS later).
@@ -1584,4 +1684,151 @@ model BroadcastDelivery {
   @@index([toUserId])
   @@index([status, createdAt])
   @@map("broadcast_deliveries")
+}
+
+/// Shared form-builder templates (visit capture, evaluations, attendance meta).
+enum FormTemplatePurpose {
+  visit
+  evaluation
+  attendance_meta
+}
+
+enum FormTemplateStatus {
+  draft
+  published
+  archived
+}
+
+model FormTemplate {
+  id              String              @id @default(cuid())
+  key             String              @unique
+  title           String
+  description     String?
+  purpose         FormTemplatePurpose
+  /// Role that owns/edits this template family (typically IREMBO_PARTNER).
+  ownerRole       UserRole            @map("owner_role")
+  status          FormTemplateStatus  @default(draft)
+  createdByUserId String              @map("created_by_user_id")
+  createdAt       DateTime            @default(now()) @map("created_at")
+  updatedAt       DateTime            @updatedAt @map("updated_at")
+
+  createdBy User                 @relation("FormTemplateCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  versions  FormTemplateVersion[]
+
+  @@index([purpose, status])
+  @@index([ownerRole])
+  @@map("form_templates")
+}
+
+/// Immutable published snapshot (or editable draft version = latest unpublished).
+model FormTemplateVersion {
+  id          String    @id @default(cuid())
+  templateId  String    @map("template_id")
+  version     Int
+  /// [{ id, title, sortOrder, questions: [{ id, type, label, required, options?, sortOrder, correctOption? }] }]
+  tabsJson    Json      @map("tabs_json")
+  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  template             FormTemplate          @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  responses            FormResponse[]
+  evaluationCampaigns  EvaluationCampaign[]
+
+  @@unique([templateId, version])
+  @@index([templateId, publishedAt])
+  @@map("form_template_versions")
+}
+
+/// Answers submitted against a published template version (visit / eval / etc.).
+model FormResponse {
+  id                String   @id @default(cuid())
+  templateVersionId String   @map("template_version_id")
+  /// visit | agent | meeting | evaluation_campaign
+  subjectType       String   @map("subject_type")
+  subjectId         String   @map("subject_id")
+  submittedByUserId String   @map("submitted_by_user_id")
+  /// { [questionId]: string | string[] | boolean | number }
+  answersJson       Json     @map("answers_json")
+  submittedAt       DateTime @default(now()) @map("submitted_at")
+
+  templateVersion        FormTemplateVersion    @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  submittedBy            User                   @relation("FormResponseSubmitter", fields: [submittedByUserId], references: [id], onDelete: Restrict)
+  evaluationSubmission   EvaluationSubmission?
+
+  @@index([subjectType, subjectId])
+  @@index([templateVersionId])
+  @@index([submittedByUserId])
+  @@map("form_responses")
+}
+
+enum EvaluationCampaignStatus {
+  draft
+  open
+  closed
+}
+
+/// Native agent evaluation campaign (Irembo publishes; agents submit once).
+model EvaluationCampaign {
+  id                String                   @id @default(cuid())
+  title             String
+  description       String?
+  templateVersionId String                   @map("template_version_id")
+  status            EvaluationCampaignStatus @default(draft)
+  /// Optional Google Form (or other) link for WhatsApp bridge broadcasts.
+  externalLink      String?                  @map("external_link")
+  opensAt           DateTime?                @map("opens_at")
+  closesAt          DateTime?                @map("closes_at")
+  publishedAt       DateTime?                @map("published_at")
+  createdByUserId   String                   @map("created_by_user_id")
+  createdAt         DateTime                 @default(now()) @map("created_at")
+  updatedAt         DateTime                 @updatedAt @map("updated_at")
+
+  templateVersion FormTemplateVersion     @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  createdBy       User                    @relation("EvaluationCampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  submissions     EvaluationSubmission[]
+
+  @@index([status, publishedAt])
+  @@index([templateVersionId])
+  @@index([createdByUserId])
+  @@map("evaluation_campaigns")
+}
+
+model EvaluationSubmission {
+  id             String   @id @default(cuid())
+  campaignId     String   @map("campaign_id")
+  agentUserId    String   @map("agent_user_id")
+  agentId        String?  @map("agent_id")
+  formResponseId String   @unique @map("form_response_id")
+  scoreCorrect   Int      @map("score_correct")
+  scoreTotal     Int      @map("score_total")
+  percent        Float
+  submittedAt    DateTime @default(now()) @map("submitted_at")
+
+  campaign     EvaluationCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  agentUser    User               @relation("EvaluationSubmissionAgent", fields: [agentUserId], references: [id], onDelete: Restrict)
+  formResponse FormResponse       @relation(fields: [formResponseId], references: [id], onDelete: Restrict)
+
+  @@unique([campaignId, agentUserId])
+  @@index([campaignId, percent])
+  @@index([agentUserId])
+  @@map("evaluation_submissions")
+}
+
+/// In-app notification for portal users (bell dropdown).
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  type      String
+  title     String
+  body      String?
+  href      String?
+  meta      Json?
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@index([userId, createdAt])
+  @@map("notifications")
 }

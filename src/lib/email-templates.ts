@@ -637,6 +637,54 @@ type StockDigestEmailInput = {
   summaryRows: Array<{ label: string; value: string }>;
 };
 
+type VisitConfirmationEmailInput = {
+  to: string;
+  agentName: string;
+  tcName: string;
+  purpose: string;
+  visitedAt: string;
+  /** Signed link — works without signing in. */
+  confirmUrl: string;
+  /** Portal backup when the agent prefers to sign in. */
+  portalUrl: string;
+};
+
+/** Ask an agent to confirm or dispute a field visit (signed link, no login). */
+export function visitConfirmationEmail(
+  input: VisitConfirmationEmailInput,
+): MailMessage {
+  const name = escapeHtml(input.agentName);
+  const text = [
+    `Hello ${input.agentName},`,
+    "",
+    `${input.tcName} recorded a field visit (${input.purpose}) on ${input.visitedAt}.`,
+    "",
+    "Open this link to confirm or dispute the visit — no sign-in required:",
+    input.confirmUrl,
+    "",
+    "You can also sign in to SAMU and respond under My visits:",
+    input.portalUrl,
+    "",
+    `— ${BRAND.company} / ${BRAND.product}`,
+  ].join("\n");
+
+  const bodyHtml = `
+<p style="margin:0 0 12px;font-size:15px;line-height:1.6">Hello ${name},</p>
+<p style="margin:0 0 16px;font-size:15px;line-height:1.6">${escapeHtml(input.tcName)} recorded a field visit (<strong>${escapeHtml(input.purpose)}</strong>) on ${escapeHtml(input.visitedAt)}.</p>
+<p style="margin:0 0 20px;font-size:15px;line-height:1.6">Open the secure link below to <strong>Confirm</strong> or <strong>Dispute</strong> — you do not need to sign in.</p>
+${emailCtaButton(input.confirmUrl, "Review visit")}
+<p style="margin:16px 0 0;font-size:13px;line-height:1.5;color:${BRAND.muted}">Or sign in and open <a href="${escapeHtml(input.portalUrl)}" style="color:${BRAND.accent}">My visits</a> in SAMU.</p>`;
+
+  return brandedMail({
+    to: input.to,
+    subject: `Please confirm your field visit — ${input.purpose}`,
+    text,
+    bodyHtml,
+    preheader: "Confirm or dispute your recent Solektra field visit",
+    eyebrow: "Visit confirmation",
+  });
+}
+
 /** Admin stock health digest. */
 export function stockDigestEmail(input: StockDigestEmailInput): MailMessage {
   const bodyHtml = `
