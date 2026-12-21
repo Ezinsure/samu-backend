@@ -1505,6 +1505,167 @@ export async function getHolderBreakdown(actor: AuthUser) {
   });
 }
 
+/**
+ * Current holdings for one TC/COA, including SIM quantity pools.
+ * Used by the admin user profile so SIMs are visible without serial rows.
+ */
+export async function getHolderOverview(actor: AuthUser, holderUserId: string) {
+  requireAdmin(actor);
+
+  const holder = await prisma.user.findFirst({
+    where: { id: holderUserId, role: { in: HOLDER_ROLES } },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      workingDistrict: true,
+      status: true,
+    },
+  });
+  if (!holder) throw errors.notFound("Holder not found");
+
+  const types = await prisma.stockItemType.findMany({
+    where: { enabled: true },
+    select: {
+      id: true,
+      key: true,
+      label: true,
+      trackingMode: true,
+      sortOrder: true,
+    },
+    orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
+  });
+  const typeById = new Map(types.map((t) => [t.id, t]));
+
+  const grouped = await prisma.stockUnit.groupBy({
+    by: ["status", "typeId"],
+    where: {
+      holderUserId,
+      status: { in: ["with_holder", "in_transit"] },
+    },
+    _count: { _all: true },
+  });
+
+  const pendingAssignments = await prisma.stockTransfer.count({
+    where: {
+      kind: "assignment",
+      status: "pending",
+      toUserId: holderUserId,
+    },
+  });
+
+  const qtyBalances = await prisma.stockBalance.findMany({
+    where: {
+      holderUserId,
+      quantity: { gt: 0 },
+      type: { trackingMode: "quantity" },
+    },
+    select: {
+      typeId: true,
+      quantity: true,
+      reservedQuantity: true,
+      type: { select: { id: true, key: true, label: true } },
+    },
+  });
+
+  const pendingQty = await prisma.stockTransfer.findMany({
+    where: {
+      kind: "assignment",
+      status: "pending",
+      toUserId: holderUserId,
+      quantity: { not: null },
+      typeId: { not: null },
+    },
+    select: { typeId: true, quantity: true },
+  });
+
+  type TypeCounts = {
+    typeKey: string;
+    typeLabel: string;
+    trackingMode: "serialized" | "quantity";
+    withHolder: number;
+    inTransit: number;
+  };
+  const byTypeMap = new Map<string, TypeCounts>();
+  const ensureType = (typeId: string) => {
+    const type = typeById.get(typeId);
+    if (!type) return null;
+    let row = byTypeMap.get(type.key);
+    if (!row) {
+      row = {
+        typeKey: type.key,
+        typeLabel: type.label,
+        trackingMode: type.trackingMode,
+        withHolder: 0,
+        inTransit: 0,
+      };
+      byTypeMap.set(type.key, row);
+    }
+    return row;
+  };
+
+  const byStatus: Record<string, number> = {
+    with_holder: 0,
+    in_transit: 0,
+  };
+
+  for (const row of grouped) {
+    const typeRow = ensureType(row.typeId);
+    if (!typeRow) continue;
+    if (row.status === "with_holder") {
+      typeRow.withHolder += row._count._all;
+      byStatus.with_holder += row._count._all;
+    } else if (row.status === "in_transit") {
+      typeRow.inTransit += row._count._all;
+      byStatus.in_transit += row._count._all;
+    }
+  }
+
+  const quantityBalances = qtyBalances.map((bal) => {
+    const available = Math.max(0, bal.quantity - bal.reservedQuantity);
+    const typeRow = ensureType(bal.typeId);
+    if (typeRow) {
+      typeRow.withHolder += available;
+      byStatus.with_holder += available;
+    }
+    return {
+      type: bal.type,
+      quantity: available,
+    };
+  });
+
+  for (const row of pendingQty) {
+    if (!row.typeId) continue;
+    const typeRow = ensureType(row.typeId);
+    if (!typeRow) continue;
+    const qty = row.quantity ?? 0;
+    typeRow.inTransit += qty;
+    byStatus.in_transit += qty;
+  }
+
+  return {
+    holder: {
+      id: holder.id,
+      name: holder.name,
+      email: holder.email,
+      role: holder.role,
+      workingDistrict: holder.workingDistrict ?? undefined,
+      status: holder.status,
+    },
+    total: byStatus.with_holder,
+    byStatus: {
+      in_transit: byStatus.in_transit,
+      with_holder: byStatus.with_holder,
+    },
+    byType: [...byTypeMap.values()].sort((a, b) =>
+      a.typeLabel.localeCompare(b.typeLabel),
+    ),
+    pendingAssignments,
+    quantityBalances,
+  };
+}
+
 /** Paginated unsold units for one holder (Admin/Ops holders workspace). */
 export async function listHolderUnits(
   actor: AuthUser,
