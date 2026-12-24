@@ -11,6 +11,7 @@ export type MailAttachment = {
 
 export type MailMessage = {
   to: string;
+  cc?: string[];
   subject: string;
   text: string;
   html: string;
@@ -37,11 +38,14 @@ export function isMailConfigured(): boolean {
 export async function sendMail(message: MailMessage): Promise<MailResult> {
   if (!env.RESEND_API_KEY) {
     logger.warn(
-      { to: message.to, subject: message.subject },
+      { to: message.to, cc: message.cc, subject: message.subject },
       "Email provider not configured; message not sent",
     );
     if (env.NODE_ENV !== "production") {
-      logger.info({ to: message.to, text: message.text }, "DEV email body");
+      logger.info(
+        { to: message.to, cc: message.cc, text: message.text },
+        "DEV email body",
+      );
     }
     return { delivered: false };
   }
@@ -65,6 +69,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
     body: JSON.stringify({
       from: env.EMAIL_FROM,
       to: [message.to],
+      ...(message.cc && message.cc.length > 0 ? { cc: message.cc } : {}),
       subject: message.subject,
       text: message.text,
       html: message.html,
