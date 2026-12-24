@@ -16,6 +16,8 @@ export type AudiencePresetMeta = {
   allowsUserPick: boolean;
   /** Admin enters maxPercent / minPercent for this preset. */
   needsPercentThreshold?: boolean;
+  /** How the Compose UI should collect the percent bound. */
+  percentBound?: "below" | "above" | "range";
   /** UI group for scalable filter pickers. */
   group: "performance" | "roles" | "directory";
 };
@@ -125,6 +127,7 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
     needsMonth: true,
     allowsUserPick: false,
     needsPercentThreshold: true,
+    percentBound: "below",
     group: "performance",
     needsReport: true,
     resolve: (ctx) => {
@@ -142,12 +145,34 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
     needsMonth: true,
     allowsUserPick: false,
     needsPercentThreshold: true,
+    percentBound: "above",
     group: "performance",
     needsReport: true,
     resolve: (ctx) => {
       const min = ctx.filter.minPercent ?? 0;
       return fromReportRows(
         ctx.reportRows.filter((r) => r.overallPercent > min),
+      );
+    },
+  },
+  coa_percent_range: {
+    key: "coa_percent_range",
+    label: "COAs in a % range",
+    description:
+      "Active COAs whose overall attainment is between the two percentages you choose, inclusive (e.g. 5% to 10%).",
+    needsMonth: true,
+    allowsUserPick: false,
+    needsPercentThreshold: true,
+    percentBound: "range",
+    group: "performance",
+    needsReport: true,
+    resolve: (ctx) => {
+      const min = ctx.filter.minPercent ?? 0;
+      const max = ctx.filter.maxPercent ?? 100;
+      return fromReportRows(
+        ctx.reportRows.filter(
+          (r) => r.overallPercent >= min && r.overallPercent <= max,
+        ),
       );
     },
   },
@@ -291,6 +316,7 @@ export function listAudiencePresetMeta(): AudiencePresetMeta[] {
       needsMonth: def.needsMonth,
       allowsUserPick: def.allowsUserPick,
       needsPercentThreshold: def.needsPercentThreshold ?? false,
+      percentBound: def.percentBound,
       group: def.group,
     };
   });

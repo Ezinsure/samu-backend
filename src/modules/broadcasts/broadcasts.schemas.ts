@@ -13,6 +13,7 @@ export const AUDIENCE_PRESET_KEYS = [
   "coa_at_risk",
   "coa_below_percent",
   "coa_above_percent",
+  "coa_percent_range",
   "active_tcs",
   "active_admins",
   "certified_agents",
@@ -34,9 +35,9 @@ export const audienceFilterSchema = z
     preset: z.enum(AUDIENCE_PRESET_KEYS),
     /** Required when preset === selected_users */
     userIds: z.array(z.string().trim().min(1)).max(500).optional(),
-    /** Required when preset === coa_below_percent (overall % strictly less than). */
+    /** Required when preset === coa_below_percent (overall % strictly less than). Also the inclusive upper bound for coa_percent_range. */
     maxPercent: z.number().min(0).max(100).optional(),
-    /** Required when preset === coa_above_percent (overall % strictly greater than). */
+    /** Required when preset === coa_above_percent (overall % strictly greater than). Also the inclusive lower bound for coa_percent_range. */
     minPercent: z.number().min(0).max(100).optional(),
   })
   .superRefine((val, ctx) => {
@@ -60,6 +61,33 @@ export const audienceFilterSchema = z
         message: "Enter a minimum overall % (e.g. 80 for above 80%)",
         path: ["minPercent"],
       });
+    }
+    if (val.preset === "coa_percent_range") {
+      if (val.minPercent == null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Enter the lower overall % for this range (e.g. 5)",
+          path: ["minPercent"],
+        });
+      }
+      if (val.maxPercent == null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Enter the upper overall % for this range (e.g. 10)",
+          path: ["maxPercent"],
+        });
+      }
+      if (
+        val.minPercent != null &&
+        val.maxPercent != null &&
+        val.minPercent > val.maxPercent
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "The lower % must be less than or equal to the upper %",
+          path: ["minPercent"],
+        });
+      }
     }
   });
 
@@ -131,6 +159,10 @@ export const createBroadcastSchema = periodFieldsSchema.and(
     audienceFilter: audienceFilterSchema,
     /** Previously uploaded attachment ids to link to this campaign. */
     attachmentIds: z.array(z.string().trim().min(1)).max(5).optional(),
+    /** Inline banner: none, built-in holiday image, or a custom upload. */
+    headerImageMode: z.enum(["none", "holiday", "custom"]).default("none"),
+    /** Required when headerImageMode = custom. Uploaded via /broadcasts/attachments. */
+    headerImageId: z.string().trim().min(1).optional(),
     /** Sample user for validation only — ignored when sending. */
     previewUserId: z.string().trim().min(1).optional(),
     sendNow: z.boolean().default(true),
@@ -144,6 +176,8 @@ export const previewBroadcastSchema = periodFieldsSchema.and(
     audienceFilter: audienceFilterSchema.optional(),
     /** Which recipient to render the preview for. */
     previewUserId: z.string().trim().min(1).optional(),
+    headerImageMode: z.enum(["none", "holiday", "custom"]).default("none"),
+    headerImageId: z.string().trim().min(1).optional(),
   }),
 );
 
