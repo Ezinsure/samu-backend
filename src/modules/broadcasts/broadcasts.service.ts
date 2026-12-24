@@ -19,6 +19,7 @@ import {
 import { sendMail, type MailAttachment } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff, isIremboPartner } from "../../lib/roles.js";
+import { normalizeBroadcastNotifyEmails } from "../../lib/settings.js";
 import {
   getObjectBuffer,
   uploadBroadcastAttachment,
@@ -438,7 +439,7 @@ function campaignScopeWhere(
 async function requireVisibleCampaign(id: string, actor: AuthUser) {
   const row = await prisma.broadcastCampaign.findFirst({
     where: { id, ...campaignScopeWhere(actor) },
-    select: { id: true, subject: true, bodyTemplate: true },
+    select: { id: true, subject: true, bodyTemplate: true, ccEmailsJson: true },
   });
   if (!row) throw errors.notFound("Campaign not found");
   return row;
@@ -612,6 +613,7 @@ function toPublicCampaign(row: {
   week?: string | null;
   headerImageMode?: string | null;
   headerImageAttachmentId?: string | null;
+  ccEmailsJson?: Prisma.JsonValue;
   status: string;
   totalRecipients: number;
   sentCount: number;
@@ -648,6 +650,7 @@ function toPublicCampaign(row: {
     headerImage: headerAttachment
       ? toPublicAttachment(headerAttachment)
       : undefined,
+    ccEmails: normalizeBroadcastNotifyEmails(row.ccEmailsJson),
     status: row.status,
     totalRecipients: row.totalRecipients,
     sentCount: row.sentCount,
@@ -931,6 +934,7 @@ export async function createBroadcast(
     ...attachmentIds,
     ...(header?.attachmentId ? [header.attachmentId] : []),
   ];
+  const ccEmails = normalizeBroadcastNotifyEmails(input.ccEmails ?? []);
 
   const campaign = await prisma.$transaction(async (tx) => {
     if (linkIds.length > 0) {
@@ -960,6 +964,7 @@ export async function createBroadcast(
         week: period.week ?? null,
         headerImageMode: headerMode === "none" ? null : headerMode,
         headerImageAttachmentId: header?.attachmentId ?? null,
+        ccEmailsJson: ccEmails,
         status: "queued",
         totalRecipients: recipients.length,
       },
@@ -1195,9 +1200,11 @@ export async function exportDeliveriesCsv(
     take: 20_000,
   });
 
+  const ccEmails = normalizeBroadcastNotifyEmails(campaign.ccEmailsJson);
   const header = [
     "name",
     "email",
+    "cc",
     "subject",
     "content",
     "status",
@@ -1234,9 +1241,13 @@ export async function exportDeliveriesCsv(
         ? renderTemplate(campaign.bodyTemplate, vars)
         : campaign.bodyTemplate);
 
+    const ccForRecipient = ccEmails.filter(
+      (email) => email !== mapped.toEmail.trim().toLowerCase(),
+    );
     return [
       escape(mapped.toUser.name),
       escape(mapped.toEmail),
+      escape(ccForRecipient.join("; ")),
       escape(mapped.subject),
       escape(fullBody),
       escape(mapped.status),
@@ -1387,8 +1398,13 @@ export async function processCampaign(campaignId: string) {
           eyebrow: "Official correspondence",
           headerImage,
         });
+        const recipientEmail = delivery.toEmail.trim().toLowerCase();
+        const cc = normalizeBroadcastNotifyEmails(campaign.ccEmailsJson).filter(
+          (email) => email !== recipientEmail,
+        );
         const result = await sendMail({
           ...mail,
+          ...(cc.length > 0 ? { cc } : {}),
           ...(mailAttachments.length > 0
             ? { attachments: mailAttachments }
             : {}),

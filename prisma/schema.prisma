@@ -1627,6 +1627,8 @@ model BroadcastCampaign {
   headerImageMode String?                  @map("header_image_mode")
   /// BroadcastAttachment id when headerImageMode = custom.
   headerImageAttachmentId String?          @map("header_image_attachment_id")
+  /// Addresses copied on every recipient email for this campaign.
+  ccEmailsJson    Json                     @default("[]") @map("cc_emails_json")
   status          BroadcastCampaignStatus  @default(draft)
   totalRecipients Int                      @default(0) @map("total_recipients")
   sentCount       Int                      @default(0) @map("sent_count")
