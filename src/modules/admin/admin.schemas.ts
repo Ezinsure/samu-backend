@@ -9,6 +9,11 @@ export const settingsPatchSchema = z.object({
   monthlyReportDueDay: z.number().int().min(1).max(28).optional(),
   kpiTargets: z.record(z.string(), z.number()).optional(),
   smsTemplates: z.record(z.string(), z.string().max(500)).optional(),
+  broadcastNotifyEmails: z
+    .array(z.string().trim().email().max(200))
+    .max(20)
+    .optional(),
+  broadcastEmailAdminAccounts: z.boolean().optional(),
 });
 
 export const auditListQuerySchema = z.object({

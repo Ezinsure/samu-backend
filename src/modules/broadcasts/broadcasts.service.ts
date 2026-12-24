@@ -25,6 +25,7 @@ import {
 } from "../../lib/storage.js";
 import type { AuthUser } from "../../types/express.js";
 import { loadCoaMonthReport } from "../coa-performance/coa-performance.service.js";
+import { notifyBroadcastLifecycle } from "./broadcast-alerts.js";
 import {
   listAudiencePresetMeta,
   resolveAudienceUsers,
@@ -1017,6 +1018,8 @@ export async function createBroadcast(
     summary: `${actor.name} queued broadcast "${full.subject}" to ${full.totalRecipients} recipients`,
   });
 
+  void notifyBroadcastLifecycle(campaign.id, "queued");
+
   return toPublicCampaign(full);
 }
 
@@ -1328,6 +1331,7 @@ export async function processCampaign(campaignId: string) {
         completedAt: new Date(),
       },
     });
+    void notifyBroadcastLifecycle(campaignId, "failed");
     return;
   }
 
@@ -1427,6 +1431,10 @@ export async function processCampaign(campaignId: string) {
       completedAt: remaining === 0 ? new Date() : null,
     },
   });
+
+  if (remaining === 0) {
+    void notifyBroadcastLifecycle(campaignId, "completed");
+  }
 
   logger.info({ campaignId, processed }, "Broadcast batch finished");
 }

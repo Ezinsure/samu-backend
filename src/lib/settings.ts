@@ -13,6 +13,8 @@ export type PublicSettings = {
   monthlyReportDueDay: number;
   kpiTargets: Record<string, number>;
   smsTemplates: Record<string, string>;
+  broadcastNotifyEmails: string[];
+  broadcastEmailAdminAccounts: boolean;
   updatedAt?: string;
   updatedByUserId?: string;
 };
@@ -38,6 +40,20 @@ function asStringRecord(json: Prisma.JsonValue): Record<string, string> {
   return { ...DEFAULT_SMS_TEMPLATES, ...(json as Record<string, string>) };
 }
 
+export function normalizeBroadcastNotifyEmails(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const emails: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const email = item.trim().toLowerCase();
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    emails.push(email);
+  }
+  return emails;
+}
+
 export function toPublicSettings(row: SystemSettings): PublicSettings {
   return {
     gpsDistanceMeters: row.gpsDistanceMeters,
@@ -48,6 +64,10 @@ export function toPublicSettings(row: SystemSettings): PublicSettings {
     monthlyReportDueDay: row.monthlyReportDueDay,
     kpiTargets: asRecord(row.kpiTargetsJson),
     smsTemplates: asStringRecord(row.smsTemplatesJson),
+    broadcastNotifyEmails: normalizeBroadcastNotifyEmails(
+      row.broadcastNotifyEmailsJson,
+    ),
+    broadcastEmailAdminAccounts: row.broadcastEmailAdminAccounts,
     updatedAt: row.updatedAt.toISOString(),
     updatedByUserId: row.updatedByUserId ?? undefined,
   };
@@ -69,6 +89,8 @@ export async function ensureSettingsRow(): Promise<SystemSettings> {
       monthlyReportDueDay: 5,
       kpiTargetsJson: DEFAULT_KPI_TARGETS,
       smsTemplatesJson: DEFAULT_SMS_TEMPLATES,
+      broadcastNotifyEmailsJson: [],
+      broadcastEmailAdminAccounts: false,
     },
     update: {},
   });
