@@ -38,6 +38,7 @@ export type ResolvedAudienceUser = {
   id: string;
   name: string;
   email: string;
+  phone?: string;
   role: string;
   workingDistrict?: string;
   performance?: ReportRow;
@@ -60,6 +61,7 @@ function fromReportRows(
     id: row.coa.id,
     name: row.coa.name,
     email: row.coa.email,
+    phone: row.coa.phone,
     role: "COMMUNITY_OPPORTUNITY_ASSOCIATE",
     workingDistrict: row.coa.workingDistrict,
     performance: row,
@@ -218,6 +220,7 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
           id: true,
           name: true,
           email: true,
+          phone: true,
           role: true,
           workingDistrict: true,
         },
@@ -227,6 +230,7 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
         id: u.id,
         name: u.name,
         email: u.email,
+        phone: u.phone ?? undefined,
         role: u.role,
         workingDistrict: u.workingDistrict ?? undefined,
         performance: undefined,
@@ -261,6 +265,7 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
           id: true,
           name: true,
           email: true,
+          phone: true,
           role: true,
           workingDistrict: true,
         },
@@ -270,6 +275,7 @@ export const AUDIENCE_PRESET_REGISTRY: Record<
         id: u.id,
         name: u.name,
         email: u.email,
+        phone: u.phone ?? undefined,
         role: u.role,
         workingDistrict: u.workingDistrict ?? undefined,
         performance: ctx.reportById.get(u.id),
@@ -291,6 +297,7 @@ async function listActiveUsers(
       id: true,
       name: true,
       email: true,
+      phone: true,
       role: true,
       workingDistrict: true,
     },
@@ -300,6 +307,7 @@ async function listActiveUsers(
     id: u.id,
     name: u.name,
     email: u.email,
+    phone: u.phone ?? undefined,
     role: u.role,
     workingDistrict: u.workingDistrict ?? undefined,
     performance: undefined,
