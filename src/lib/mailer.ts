@@ -5,6 +5,8 @@ export type MailAttachment = {
   filename: string;
   content: Buffer;
   contentType?: string;
+  /** When set, the file is inlined and referenced from HTML as `cid:<contentId>`. */
+  contentId?: string;
 };
 
 export type MailMessage = {
@@ -50,6 +52,7 @@ export async function sendMail(message: MailMessage): Promise<MailResult> {
           filename: a.filename,
           content: a.content.toString("base64"),
           ...(a.contentType ? { content_type: a.contentType } : {}),
+          ...(a.contentId ? { content_id: a.contentId } : {}),
         }))
       : undefined;
 

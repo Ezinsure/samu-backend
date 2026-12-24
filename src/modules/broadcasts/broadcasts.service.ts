@@ -8,6 +8,14 @@ import {
   emailStyledFraction,
   emailStyledPercent,
 } from "../../lib/email-templates.js";
+import {
+  HOLIDAY_HEADER_ALT,
+  HOLIDAY_HEADER_CID,
+  HOLIDAY_HEADER_CONTENT_TYPE,
+  HOLIDAY_HEADER_FILE_NAME,
+  holidayHeaderDataUrl,
+  loadHolidayHeaderImage,
+} from "../../lib/holiday-header.js";
 import { sendMail, type MailAttachment } from "../../lib/mailer.js";
 import { prisma } from "../../lib/prisma.js";
 import { isHoStaff, isIremboPartner } from "../../lib/roles.js";
@@ -48,6 +56,17 @@ const ALLOWED_BROADCAST_ATTACHMENT_MIME = new Set([
   "image/png",
   "image/webp",
 ]);
+const HEADER_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+type HeaderImageMode = "none" | "holiday" | "custom";
+
+type ResolvedHeaderImage = {
+  mode: HeaderImageMode;
+  attachmentId?: string;
+  htmlSrc: string;
+  alt: string;
+  mailAttachment?: MailAttachment;
+};
 
 export const BROADCAST_PLACEHOLDERS = [
   { key: "user_name", label: "Recipient name", example: "Alice Uwase" },
@@ -217,6 +236,81 @@ export const BROADCAST_TEMPLATES: BroadcastTemplateDef[] = [
       "Keep logging evidence this week. Open your dashboard: {dashboard_url}",
       "",
       "If you have questions, reply to your operations contact.",
+    ].join("\n"),
+  },
+  {
+    key: "holiday_agent",
+    label: "Holiday note — Agent",
+    description:
+      "Personal year-end thank-you for one agent. Thanks them for effort without overstating results.",
+    category: "general",
+    suggestedAudience: "certified_agents",
+    subject: "Thank you, {user_name}",
+    body: [
+      "Dear {user_name},",
+      "",
+      "As this year comes to a close, I wanted to thank you personally for the work you put in.",
+      "",
+      "Field work is rarely simple. You gave your time, your effort, and your attention to the responsibilities in front of you. Whatever the results looked like, that effort matters, and it is appreciated.",
+      "",
+      "I hope the festive season gives you room to rest and to be with the people close to you.",
+      "",
+      "The year ahead is a fresh start. Please take an honest look at how you worked this year, and choose one way to grow: in discipline, in follow-through, or in how you show up each day. You do not need a perfect year behind you to do better in the year coming. Small, steady improvement is enough.",
+      "",
+      "Thank you again, {user_name}. Wishing you a peaceful holiday and a New Year in which you become stronger than you were this year.",
+      "",
+      "Warm regards,",
+      "Solektra",
+    ].join("\n"),
+  },
+  {
+    key: "holiday_coa",
+    label: "Holiday note — COA",
+    description:
+      "Personal year-end thank-you for one COA. Honest about mixed results, with a call to raise their own standard.",
+    category: "general",
+    suggestedAudience: "active_coas",
+    subject: "A personal thank-you, {user_name}",
+    body: [
+      "Dear {user_name},",
+      "",
+      "I wanted to write to you directly as this year ends.",
+      "",
+      "Thank you for the effort you gave to your work. The role asks for consistency, patience, and ownership, and you carried those responsibilities through the year. I will not pretend every month was easy or every target was met. What I can say with sincerity is that your work and your effort are seen.",
+      "",
+      "Please use this festive season to rest and reset.",
+      "",
+      "In the coming year, I encourage you to raise your own standard. Look honestly at what went well and what needs more care. Choose one area to improve, and work at it steadily. Progress begins with that personal decision, long before it appears in results.",
+      "",
+      "Thank you, {user_name}. Wishing you a peaceful holiday and a New Year in which you do better than you did this year.",
+      "",
+      "Warm regards,",
+      "Solektra",
+    ].join("\n"),
+  },
+  {
+    key: "holiday_tc",
+    label: "Holiday note — Territory Coordinator",
+    description:
+      "Personal year-end thank-you for one Territory Coordinator. Appreciates effort and asks them to grow first as a person.",
+    category: "general",
+    suggestedAudience: "active_tcs",
+    subject: "Thank you for your work this year, {user_name}",
+    body: [
+      "Dear {user_name},",
+      "",
+      "As the year closes, I wanted to thank you personally.",
+      "",
+      "Coordinating a territory asks for patience, judgment, and steady follow-through. You gave time and effort to that responsibility. I will not overstate the year. Some things went well, and some things can be done better. What I want you to hear clearly is this: your effort is appreciated.",
+      "",
+      "I hope the festive season gives you real rest.",
+      "",
+      "For the year ahead, I encourage you to grow first as a person, then as a leader. Reflect honestly on how you worked this year, and choose one area to strengthen, whether that is consistency, communication, or how you support the people around you. A better year starts with that decision.",
+      "",
+      "Thank you, {user_name}. Wishing you a peaceful holiday and a New Year in which you lead and work better than you did this year.",
+      "",
+      "Warm regards,",
+      "Solektra",
     ].join("\n"),
   },
   {
@@ -486,6 +580,11 @@ function toPublicAttachment(row: {
   };
 }
 
+function normalizeHeaderImageMode(value: string | null | undefined): HeaderImageMode {
+  if (value === "holiday" || value === "custom") return value;
+  return "none";
+}
+
 function toPublicCampaign(row: {
   id: string;
   subject: string;
@@ -495,6 +594,8 @@ function toPublicCampaign(row: {
   month: string;
   periodType?: string;
   week?: string | null;
+  headerImageMode?: string | null;
+  headerImageAttachmentId?: string | null;
   status: string;
   totalRecipients: number;
   sentCount: number;
@@ -512,6 +613,11 @@ function toPublicCampaign(row: {
     createdAt: Date;
   }>;
 }) {
+  const headerImageMode = normalizeHeaderImageMode(row.headerImageMode);
+  const headerAttachment =
+    headerImageMode === "custom" && row.headerImageAttachmentId
+      ? (row.attachments ?? []).find((a) => a.id === row.headerImageAttachmentId)
+      : undefined;
   return {
     id: row.id,
     subject: row.subject,
@@ -522,6 +628,10 @@ function toPublicCampaign(row: {
     month: row.month,
     periodType: (row.periodType as BroadcastPeriodType) || "month",
     week: row.week ?? undefined,
+    headerImageMode,
+    headerImage: headerAttachment
+      ? toPublicAttachment(headerAttachment)
+      : undefined,
     status: row.status,
     totalRecipients: row.totalRecipients,
     sentCount: row.sentCount,
@@ -531,7 +641,78 @@ function toPublicCampaign(row: {
     completedAt: row.completedAt?.toISOString(),
     createdAt: row.createdAt.toISOString(),
     createdBy: row.createdBy,
-    attachments: (row.attachments ?? []).map(toPublicAttachment),
+    attachments: (row.attachments ?? [])
+      .filter((a) => a.id !== row.headerImageAttachmentId)
+      .map(toPublicAttachment),
+  };
+}
+
+async function resolveHeaderImage(opts: {
+  mode: HeaderImageMode;
+  headerImageId?: string;
+  actor: AuthUser;
+  /** Preview embeds a data URL; send uses an inline CID attachment. */
+  forPreview: boolean;
+  /** When sending, the custom header is already linked to the campaign. */
+  campaignId?: string;
+}): Promise<ResolvedHeaderImage | null> {
+  if (opts.mode === "none") return null;
+
+  if (opts.mode === "holiday") {
+    const buffer = loadHolidayHeaderImage();
+    return {
+      mode: "holiday",
+      htmlSrc: opts.forPreview
+        ? holidayHeaderDataUrl()
+        : `cid:${HOLIDAY_HEADER_CID}`,
+      alt: HOLIDAY_HEADER_ALT,
+      mailAttachment: opts.forPreview
+        ? undefined
+        : {
+            filename: HOLIDAY_HEADER_FILE_NAME,
+            content: buffer,
+            contentType: HOLIDAY_HEADER_CONTENT_TYPE,
+            contentId: HOLIDAY_HEADER_CID,
+          },
+    };
+  }
+
+  if (!opts.headerImageId) {
+    throw errors.badRequest("Upload a header image before using a custom banner");
+  }
+
+  const attachment = await prisma.broadcastAttachment.findFirst({
+    where: {
+      id: opts.headerImageId,
+      uploadedByUserId: opts.actor.id,
+      ...(opts.campaignId
+        ? { campaignId: opts.campaignId }
+        : { campaignId: null }),
+    },
+  });
+  if (!attachment) {
+    throw errors.badRequest("Header image is missing or already linked");
+  }
+  if (!HEADER_IMAGE_MIME.has(attachment.contentType)) {
+    throw errors.badRequest("Header image must be a JPEG, PNG, or WebP file");
+  }
+
+  const buffer = await getObjectBuffer(attachment.storageKey);
+  return {
+    mode: "custom",
+    attachmentId: attachment.id,
+    htmlSrc: opts.forPreview
+      ? `data:${attachment.contentType};base64,${buffer.toString("base64")}`
+      : `cid:${HOLIDAY_HEADER_CID}`,
+    alt: attachment.fileName,
+    mailAttachment: opts.forPreview
+      ? undefined
+      : {
+          filename: attachment.fileName,
+          content: buffer,
+          contentType: attachment.contentType,
+          contentId: HOLIDAY_HEADER_CID,
+        },
   };
 }
 
@@ -659,11 +840,20 @@ export async function previewBroadcast(
 
   const subject = renderTemplate(input.subject, recipient.vars);
   const body = renderTemplate(input.bodyTemplate, recipient.vars);
+  const header = await resolveHeaderImage({
+    mode: input.headerImageMode ?? "none",
+    headerImageId: input.headerImageId,
+    actor,
+    forPreview: true,
+  });
   const mail = brandedTextEmail({
     to: recipient.email,
     subject,
     bodyText: body,
     eyebrow: "Official correspondence",
+    headerImage: header
+      ? { src: header.htmlSrc, alt: header.alt }
+      : undefined,
   });
 
   return {
@@ -709,16 +899,33 @@ export async function createBroadcast(
     );
   }
 
+  const headerMode = input.headerImageMode ?? "none";
+  const header = await resolveHeaderImage({
+    mode: headerMode,
+    headerImageId: input.headerImageId,
+    actor,
+    forPreview: true,
+  });
+  if (header?.attachmentId && attachmentIds.includes(header.attachmentId)) {
+    throw errors.badRequest(
+      "The header image cannot also be used as a regular attachment",
+    );
+  }
+  const linkIds = [
+    ...attachmentIds,
+    ...(header?.attachmentId ? [header.attachmentId] : []),
+  ];
+
   const campaign = await prisma.$transaction(async (tx) => {
-    if (attachmentIds.length > 0) {
+    if (linkIds.length > 0) {
       const attachments = await tx.broadcastAttachment.findMany({
         where: {
-          id: { in: attachmentIds },
+          id: { in: linkIds },
           uploadedByUserId: actor.id,
           campaignId: null,
         },
       });
-      if (attachments.length !== attachmentIds.length) {
+      if (attachments.length !== linkIds.length) {
         throw errors.badRequest(
           "One or more attachments are missing or already linked",
         );
@@ -735,15 +942,17 @@ export async function createBroadcast(
         month: period.month,
         periodType: period.periodType,
         week: period.week ?? null,
+        headerImageMode: headerMode === "none" ? null : headerMode,
+        headerImageAttachmentId: header?.attachmentId ?? null,
         status: "queued",
         totalRecipients: recipients.length,
       },
     });
 
-    if (attachmentIds.length > 0) {
+    if (linkIds.length > 0) {
       await tx.broadcastAttachment.updateMany({
         where: {
-          id: { in: attachmentIds },
+          id: { in: linkIds },
           uploadedByUserId: actor.id,
           campaignId: null,
         },
@@ -1035,6 +1244,7 @@ export async function processCampaign(campaignId: string) {
     include: {
       attachments: {
         select: {
+          id: true,
           storageKey: true,
           fileName: true,
           contentType: true,
@@ -1055,30 +1265,70 @@ export async function processCampaign(campaignId: string) {
     },
   });
 
+  const headerMode = normalizeHeaderImageMode(campaign.headerImageMode);
+  const headerAttachment =
+    headerMode === "custom" && campaign.headerImageAttachmentId
+      ? campaign.attachments.find(
+          (att) => att.id === campaign.headerImageAttachmentId,
+        )
+      : undefined;
+  const fileAttachments = campaign.attachments.filter(
+    (att) => att.id !== campaign.headerImageAttachmentId,
+  );
+
   let mailAttachments: MailAttachment[] = [];
-  if (campaign.attachments.length > 0) {
-    try {
-      mailAttachments = await Promise.all(
-        campaign.attachments.map(async (att) => ({
+  let headerImage: { src: string; alt: string } | undefined;
+  try {
+    if (headerMode === "holiday") {
+      mailAttachments.push({
+        filename: HOLIDAY_HEADER_FILE_NAME,
+        content: loadHolidayHeaderImage(),
+        contentType: HOLIDAY_HEADER_CONTENT_TYPE,
+        contentId: HOLIDAY_HEADER_CID,
+      });
+      headerImage = {
+        src: `cid:${HOLIDAY_HEADER_CID}`,
+        alt: HOLIDAY_HEADER_ALT,
+      };
+    } else if (headerMode === "custom") {
+      if (!headerAttachment) {
+        throw new Error("Custom header image is missing");
+      }
+      mailAttachments.push({
+        filename: headerAttachment.fileName,
+        content: await getObjectBuffer(headerAttachment.storageKey),
+        contentType: headerAttachment.contentType,
+        contentId: HOLIDAY_HEADER_CID,
+      });
+      headerImage = {
+        src: `cid:${HOLIDAY_HEADER_CID}`,
+        alt: headerAttachment.fileName,
+      };
+    }
+
+    if (fileAttachments.length > 0) {
+      const files = await Promise.all(
+        fileAttachments.map(async (att) => ({
           filename: att.fileName,
           contentType: att.contentType,
           content: await getObjectBuffer(att.storageKey),
         })),
       );
-    } catch (err) {
-      logger.error(
-        { err, campaignId },
-        "Failed to load broadcast attachments from storage",
-      );
-      await prisma.broadcastCampaign.update({
-        where: { id: campaignId },
-        data: {
-          status: "failed",
-          completedAt: new Date(),
-        },
-      });
-      return;
+      mailAttachments.push(...files);
     }
+  } catch (err) {
+    logger.error(
+      { err, campaignId },
+      "Failed to load broadcast header image or attachments from storage",
+    );
+    await prisma.broadcastCampaign.update({
+      where: { id: campaignId },
+      data: {
+        status: "failed",
+        completedAt: new Date(),
+      },
+    });
+    return;
   }
 
   let processed = 0;
@@ -1116,6 +1366,7 @@ export async function processCampaign(campaignId: string) {
           subject: delivery.subject,
           bodyText: body,
           eyebrow: "Official correspondence",
+          headerImage,
         });
         const result = await sendMail({
           ...mail,

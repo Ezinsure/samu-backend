@@ -1619,6 +1619,10 @@ model BroadcastCampaign {
   periodType      String                   @default("month") @map("period_type")
   /// ISO week key (YYYY-Www) when periodType = week.
   week            String?
+  /// none | holiday | custom — inline banner shown under the branded header.
+  headerImageMode String?                  @map("header_image_mode")
+  /// BroadcastAttachment id when headerImageMode = custom.
+  headerImageAttachmentId String?          @map("header_image_attachment_id")
   status          BroadcastCampaignStatus  @default(draft)
   totalRecipients Int                      @default(0) @map("total_recipients")
   sentCount       Int                      @default(0) @map("sent_count")

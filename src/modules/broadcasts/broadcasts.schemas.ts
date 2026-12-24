@@ -131,6 +131,10 @@ export const createBroadcastSchema = periodFieldsSchema.and(
     audienceFilter: audienceFilterSchema,
     /** Previously uploaded attachment ids to link to this campaign. */
     attachmentIds: z.array(z.string().trim().min(1)).max(5).optional(),
+    /** Inline banner: none, built-in holiday image, or a custom upload. */
+    headerImageMode: z.enum(["none", "holiday", "custom"]).default("none"),
+    /** Required when headerImageMode = custom. Uploaded via /broadcasts/attachments. */
+    headerImageId: z.string().trim().min(1).optional(),
     /** Sample user for validation only — ignored when sending. */
     previewUserId: z.string().trim().min(1).optional(),
     sendNow: z.boolean().default(true),
@@ -144,6 +148,8 @@ export const previewBroadcastSchema = periodFieldsSchema.and(
     audienceFilter: audienceFilterSchema.optional(),
     /** Which recipient to render the preview for. */
     previewUserId: z.string().trim().min(1).optional(),
+    headerImageMode: z.enum(["none", "holiday", "custom"]).default("none"),
+    headerImageId: z.string().trim().min(1).optional(),
   }),
 );
 
