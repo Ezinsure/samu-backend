@@ -25,6 +25,7 @@ import {
 } from "../../lib/storage.js";
 import type { AuthUser } from "../../types/express.js";
 import { loadCoaMonthReport } from "../coa-performance/coa-performance.service.js";
+import { notifyBroadcastLifecycle } from "./broadcast-alerts.js";
 import {
   listAudiencePresetMeta,
   resolveAudienceUsers,
@@ -71,6 +72,7 @@ type ResolvedHeaderImage = {
 export const BROADCAST_PLACEHOLDERS = [
   { key: "user_name", label: "Recipient name", example: "Alice Uwase" },
   { key: "user_email", label: "Recipient email", example: "alice@example.com" },
+  { key: "user_phone", label: "Recipient phone", example: "+250780000000" },
   { key: "user_role", label: "Role label", example: "Community Opportunity Associate" },
   {
     key: "working_district",
@@ -446,6 +448,11 @@ function dashboardUrl() {
   return `${env.FRONTEND_ORIGIN.replace(/\/$/, "")}/performance`;
 }
 
+function phoneLabel(phone?: string | null): string {
+  const value = phone?.trim();
+  return value ? value : "—";
+}
+
 function renderTemplate(
   template: string,
   vars: Record<string, string>,
@@ -482,6 +489,7 @@ function varsFromReportRow(
   return {
     user_name: row.coa.name,
     user_email: row.coa.email,
+    user_phone: phoneLabel(row.coa.phone),
     user_role: ROLE_LABELS.COMMUNITY_OPPORTUNITY_ASSOCIATE,
     working_district: row.coa.workingDistrict ?? "—",
     ...dateVars(period.month, period),
@@ -503,16 +511,23 @@ function varsFromUser(
     id: string;
     name: string;
     email: string;
+    phone?: string | null;
     role: string;
     workingDistrict: string | null;
   },
   period: PeriodContext,
   performance?: ReportRow,
 ): Record<string, string> {
-  if (performance) return varsFromReportRow(performance, period);
+  if (performance) {
+    return {
+      ...varsFromReportRow(performance, period),
+      user_phone: phoneLabel(user.phone ?? performance.coa.phone),
+    };
+  }
   return {
     user_name: user.name,
     user_email: user.email,
+    user_phone: phoneLabel(user.phone),
     user_role: ROLE_LABELS[user.role] ?? user.role,
     working_district: user.workingDistrict ?? "—",
     ...dateVars(period.month, period),
@@ -543,6 +558,7 @@ async function resolveRecipients(
         id: u.id,
         name: u.name,
         email: u.email,
+        phone: u.phone ?? null,
         role: u.role,
         workingDistrict: u.workingDistrict ?? null,
       },
@@ -1017,6 +1033,8 @@ export async function createBroadcast(
     summary: `${actor.name} queued broadcast "${full.subject}" to ${full.totalRecipients} recipients`,
   });
 
+  void notifyBroadcastLifecycle(campaign.id, "queued");
+
   return toPublicCampaign(full);
 }
 
@@ -1328,6 +1346,7 @@ export async function processCampaign(campaignId: string) {
         completedAt: new Date(),
       },
     });
+    void notifyBroadcastLifecycle(campaignId, "failed");
     return;
   }
 
@@ -1427,6 +1446,10 @@ export async function processCampaign(campaignId: string) {
       completedAt: remaining === 0 ? new Date() : null,
     },
   });
+
+  if (remaining === 0) {
+    void notifyBroadcastLifecycle(campaignId, "completed");
+  }
 
   logger.info({ campaignId, processed }, "Broadcast batch finished");
 }

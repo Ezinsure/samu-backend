@@ -26,6 +26,8 @@ const SMARTPHONE_MODELS = [
   { value: "Galaxy A05", label: "Galaxy A05" },
   { value: "Galaxy A06", label: "Galaxy A06" },
   { value: "Galaxy A07", label: "Galaxy A07" },
+  { value: "Galaxy A07s", label: "Galaxy A07s" },
+  { value: "Galaxy A08", label: "Galaxy A08" },
   { value: "Galaxy A15", label: "Galaxy A15" },
   { value: "Galaxy A16", label: "Galaxy A16" },
   { value: "Galaxy A17", label: "Galaxy A17" },

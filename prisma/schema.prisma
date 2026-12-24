@@ -1038,6 +1038,10 @@ model SystemSettings {
   kpiTargetsJson       Json     @map("kpi_targets_json")
   /// Optional SMS template bodies keyed by template id.
   smsTemplatesJson     Json     @default("{}") @map("sms_templates_json")
+  /// Extra addresses that receive broadcast lifecycle emails.
+  broadcastNotifyEmailsJson Json @default("[]") @map("broadcast_notify_emails_json")
+  /// When true, active Admin accounts also receive those broadcast emails.
+  broadcastEmailAdminAccounts Boolean @default(false) @map("broadcast_email_admin_accounts")
   updatedAt            DateTime @updatedAt @map("updated_at")
   updatedByUserId      String?  @map("updated_by_user_id")
 

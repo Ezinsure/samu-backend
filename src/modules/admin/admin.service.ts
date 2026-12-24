@@ -5,6 +5,7 @@ import { prisma } from "../../lib/prisma.js";
 import {
   ensureSettingsRow,
   getSettings,
+  normalizeBroadcastNotifyEmails,
   toPublicSettings,
   type PublicSettings,
 } from "../../lib/settings.js";
@@ -43,6 +44,11 @@ export async function updateSettings(
       monthlyReportDueDay: input.monthlyReportDueDay,
       kpiTargetsJson: input.kpiTargets ?? undefined,
       smsTemplatesJson: input.smsTemplates ?? undefined,
+      broadcastNotifyEmailsJson:
+        input.broadcastNotifyEmails == null
+          ? undefined
+          : normalizeBroadcastNotifyEmails(input.broadcastNotifyEmails),
+      broadcastEmailAdminAccounts: input.broadcastEmailAdminAccounts,
       updatedByUserId: viewer.id,
     },
   });
