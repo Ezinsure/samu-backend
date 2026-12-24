@@ -94,22 +94,30 @@ function mergeAttributesSchema(
       byKey.set(seedField.key, seedField);
       continue;
     }
-    // Merge select options by value; keep admin-added options and labels.
+    // Keep catalog order for seeded options, then admin-added extras, with Other last.
     if (seedField.type === "select" || current.type === "select") {
-      const optionMap = new Map<string, { value: string; label: string }>();
-      for (const opt of current.options ?? []) {
-        optionMap.set(opt.value, opt);
-      }
+      const existingByValue = new Map(
+        (current.options ?? []).map((opt) => [opt.value, opt]),
+      );
+      const seedValues = new Set(
+        (seedField.options ?? []).map((opt) => opt.value),
+      );
+      const ordered: Array<{ value: string; label: string }> = [];
       for (const opt of seedField.options ?? []) {
-        if (!optionMap.has(opt.value)) optionMap.set(opt.value, opt);
+        ordered.push(existingByValue.get(opt.value) ?? opt);
       }
+      for (const opt of current.options ?? []) {
+        if (!seedValues.has(opt.value)) ordered.push(opt);
+      }
+      const other = ordered.filter((opt) => opt.value === "Other");
+      const rest = ordered.filter((opt) => opt.value !== "Other");
       byKey.set(seedField.key, {
         ...current,
         type: "select",
         label: current.label || seedField.label,
         required: current.required ?? seedField.required,
         placeholder: current.placeholder ?? seedField.placeholder,
-        options: [...optionMap.values()],
+        options: [...rest, ...other],
       });
       continue;
     }
