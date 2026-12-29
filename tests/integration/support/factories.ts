@@ -1,4 +1,9 @@
-import type { StockItemType, StockUnitStatus, UserRole } from "@prisma/client";
+import type {
+  Prisma,
+  StockItemType,
+  StockUnitStatus,
+  UserRole,
+} from "@prisma/client";
 import { prisma } from "../../../src/lib/prisma.js";
 import { consumeUnits } from "../../../src/modules/stock/stock-sales.service.js";
 import type { AuthUser } from "../../../src/types/express.js";
@@ -36,6 +41,22 @@ export async function createUser(
 
 export async function createRouterType(key = "router"): Promise<StockItemType> {
   return prisma.stockItemType.create({ data: { key, label: `Type ${key}` } });
+}
+
+/** SIM cards in a holder's hands; they get a serial only when issued. */
+export async function createSimStock(holder: AuthUser, quantity: number) {
+  const type = await prisma.stockItemType.create({
+    data: { key: "sim_4g", label: "4G SIM", trackingMode: "quantity" },
+  });
+  await prisma.stockBalance.create({
+    data: {
+      typeId: type.id,
+      holderUserId: holder.id,
+      scopeKey: holder.id,
+      quantity,
+    },
+  });
+  return type;
 }
 
 export async function createUnit(input: {
@@ -94,7 +115,10 @@ export async function createSoldRouter(input: {
 }
 
 /** A client row as created when a COA logs an internet activation. */
-export async function createCoaClient(coa: AuthUser) {
+export async function createCoaClient(
+  coa: AuthUser,
+  extra: Pick<Prisma.CoaEvidenceClientUncheckedCreateInput, "data"> = {},
+) {
   const n = next();
   const metric = await prisma.coaMetric.create({
     data: {
@@ -112,6 +136,7 @@ export async function createCoaClient(coa: AuthUser) {
       entryId: entry.id,
       fullName: `COA Client ${n}`,
       phone: "0781111111",
+      ...extra,
     },
   });
 }

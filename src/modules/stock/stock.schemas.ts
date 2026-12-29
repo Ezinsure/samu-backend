@@ -6,6 +6,7 @@ export const stockUnitStatusSchema = z.enum([
   "in_transit",
   "with_holder",
   "sold",
+  "replaced_out",
   "returned_by_customer",
   "damaged",
   "returned_to_supplier",
@@ -98,7 +99,7 @@ export const exportQuerySchema = z.object({
   batchId: z.string().trim().min(1).optional(),
 });
 
-const serialSchema = z
+export const serialSchema = z
   .string()
   .trim()
   .min(3)

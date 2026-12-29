@@ -6,6 +6,7 @@ import { broadcastsRouter } from "../src/modules/broadcasts/broadcasts.routes.js
 import { evaluationsRouter } from "../src/modules/evaluations/evaluations.routes.js";
 import { formTemplatesRouter } from "../src/modules/form-templates/form-templates.routes.js";
 import { locationMovesRouter } from "../src/modules/location-moves/location-moves.routes.js";
+import { stockReplacementsRouter } from "../src/modules/stock/stock-replacements.routes.js";
 import { trainingRouter } from "../src/modules/training/training.routes.js";
 import { visitsRouter } from "../src/modules/visits/visits.routes.js";
 
@@ -51,6 +52,7 @@ const ALL: Entry[] = [
   ...routesOf("/form-templates", formTemplatesRouter),
   ...routesOf("/location-moves", locationMovesRouter),
   ...routesOf("/broadcasts", broadcastsRouter),
+  ...routesOf("/stock/replacements", stockReplacementsRouter),
 ];
 
 function reachable(role: string): string[] {
@@ -182,6 +184,18 @@ describe("RBAC matrix", () => {
     expect(reachable("COMMUNITY_OPPORTUNITY_ASSOCIATE")).not.toContain(route);
     expect(reachable("IREMBO_PARTNER")).toContain(route);
     expect(reachable("TERRITORY_COORDINATOR")).toContain(route);
+  });
+
+  it("only Admins, TCs and COAs can look up and replace client devices", () => {
+    const routes = ALL.filter((e) => e.path.startsWith("/stock/replacements"));
+    expect(routes).toHaveLength(2);
+    for (const route of routes) {
+      expect(route.roles, route.path).toEqual([
+        "ADMIN",
+        "TERRITORY_COORDINATOR",
+        "COMMUNITY_OPPORTUNITY_ASSOCIATE",
+      ]);
+    }
   });
 
   it("MD_VIEWER is read-only", () => {

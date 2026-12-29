@@ -101,7 +101,7 @@ Copy `.env.example` to `.env`. The process exits on startup if required values a
 | `DATABASE_URL` | **Yes** | — | PostgreSQL connection string (Prisma). Example local: `postgresql://samu:samu@localhost:5432/samu?schema=public` |
 | `REDIS_URL` | No | `redis://localhost:6379` | Redis connection URL |
 
-> **Hosted Postgres (e.g. Neon):** use the provider’s connection string. Prefer the pooled / PgBouncer URL when available. This API uses sequential Prisma `$transaction([...])` batches (not interactive transactions), which works with connection poolers.
+> **Hosted Postgres (e.g. Neon):** use the provider’s connection string. Prefer the pooled / PgBouncer URL when available. Most writes use sequential Prisma `$transaction([...])` batches. Stock and sales flows also use short interactive transactions; see the note in `src/lib/prisma.ts`.
 
 ### Auth (JWT)
 

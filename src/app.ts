@@ -33,6 +33,7 @@ import { trainingRouter } from "./modules/training/training.routes.js";
 import { visitCoverageRouter } from "./modules/visit-coverage/visit-coverage.routes.js";
 import { coaMetricsRouter } from "./modules/coa-metrics/coa-metrics.routes.js";
 import { coaPerformanceRouter } from "./modules/coa-performance/coa-performance.routes.js";
+import { stockReplacementsRouter } from "./modules/stock/stock-replacements.routes.js";
 import { stockRouter } from "./modules/stock/stock.routes.js";
 import { partnersRouter } from "./modules/partners/partners.routes.js";
 import { staffFeedbackRouter } from "./modules/staff-feedback/staff-feedback.routes.js";
@@ -106,6 +107,7 @@ export function createApp() {
   api.use("/training", trainingRouter);
   api.use("/coa-metrics", coaMetricsRouter);
   api.use("/coa-performance", coaPerformanceRouter);
+  api.use("/stock/replacements", stockReplacementsRouter);
   api.use("/stock", stockRouter);
   api.use("/partners", partnersRouter);
   api.use("/staff-feedback", staffFeedbackRouter);

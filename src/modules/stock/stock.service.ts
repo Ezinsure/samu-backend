@@ -538,6 +538,7 @@ export async function getOverview(actor: AuthUser) {
             status: {
               in: [
                 "sold",
+                "replaced_out",
                 "returned_by_customer",
                 "damaged",
                 "returned_to_supplier",
@@ -625,6 +626,7 @@ export async function getOverview(actor: AuthUser) {
           in_transit: q.inTransit,
           with_holder: q.withHolder,
           sold,
+          replaced_out: counts.replaced_out ?? 0,
           returned_by_customer: returned,
           damaged,
           returned_to_supplier: toSupplier,
@@ -655,6 +657,7 @@ export async function getOverview(actor: AuthUser) {
     (byStatus.in_transit ?? 0) +
     (byStatus.with_holder ?? 0) +
     (byStatus.sold ?? 0) +
+    (byStatus.replaced_out ?? 0) +
     (byStatus.returned_by_customer ?? 0) +
     (byStatus.damaged ?? 0) +
     (byStatus.returned_to_supplier ?? 0) +

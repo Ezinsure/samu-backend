@@ -32,15 +32,13 @@ export const METADATA_EDITABLE_STATUSES: StockUnitStatus[] = [
   "returned_by_customer",
 ];
 
-/**
- * Display order for report breakdowns, following a device's lifecycle.
- * `replaced_out` is left out because no flow assigns it.
- */
+/** Display order for report breakdowns, following a device's lifecycle. */
 export const STOCK_STATUS_ORDER: StockUnitStatus[] = [
   "in_warehouse",
   "in_transit",
   "with_holder",
   "sold",
+  "replaced_out",
   "returned_by_customer",
   "damaged",
   "returned_to_supplier",

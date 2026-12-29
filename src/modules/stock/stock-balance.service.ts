@@ -1,7 +1,7 @@
-import type {
+import {
   Prisma,
-  StockBalanceMovementKind,
-  StockItemType,
+  type StockBalanceMovementKind,
+  type StockItemType,
 } from "@prisma/client";
 import { errors } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
@@ -134,11 +134,21 @@ export async function debitBalance(
       `Insufficient stock: need ${input.quantity}, available ${Math.max(0, available)}`,
     );
   }
-  await db.stockBalance.update({
-    where: { id: balance.id },
-    data: { quantity: { decrement: input.quantity } },
-  });
-  await db.stockBalanceMovement.create({
+  // The database checks the quantity again while it subtracts, so two requests
+  // at the same moment cannot both take the last item.
+  const reserved = input.allowReserved
+    ? Prisma.sql`0`
+    : Prisma.sql`"reserved_quantity"`;
+  const debited = await db.$executeRaw`
+    UPDATE "stock_balances"
+    SET "quantity" = "quantity" - ${input.quantity}, "updated_at" = NOW()
+    WHERE "id" = ${balance.id}
+      AND "quantity" - ${reserved} >= ${input.quantity}
+  `;
+  if (debited !== 1) {
+    throw errors.conflict("This stock was just used. Refresh and try again.");
+  }
+  return db.stockBalanceMovement.create({
     data: {
       typeId: input.typeId,
       quantity: input.quantity,
@@ -227,6 +237,9 @@ export async function releaseHolderReservation(
 /**
  * Consume 1 from holder quantity balance and create a sold StockUnit with the
  * provided serial (bound at sale / activation).
+ *
+ * With `purpose: "replacement"` the client is changing SIM: stock drops the same
+ * way, but nothing in the ledger says a sale was made.
  */
 export async function bindSerialFromHolderBalance(
   db: Db,
@@ -235,12 +248,16 @@ export async function bindSerialFromHolderBalance(
     holderUserId: string;
     serial: string;
     actor: AuthUser;
-    refType: string;
-    refId: string;
+    refType: string | null;
+    refId: string | null;
     note?: string;
     intakeBatchId?: string | null;
+    purpose?: "sale" | "replacement";
+    replacementId?: string;
   },
 ) {
+  const isSale = input.purpose !== "replacement";
+  const reasonCode = isSale ? "field_sale" : "sim_change";
   if (!isQuantityTracked(input.type)) {
     throw errors.badRequest(`${input.type.label} is not quantity-tracked`);
   }
@@ -259,18 +276,18 @@ export async function bindSerialFromHolderBalance(
     throw errors.conflict(`Serial ${serial} is already in stock`);
   }
 
-  await debitBalance(db, {
+  const debit = await debitBalance(db, {
     typeId: input.type.id,
     holderUserId: input.holderUserId,
     quantity: 1,
-    kind: "sell",
+    kind: isSale ? "sell" : "adjust",
     actorUserId: input.actor.id,
     fromHolderId: input.holderUserId,
     toHolderId: null,
-    reasonCode: "field_sale",
+    reasonCode,
     note: input.note ?? null,
-    refType: input.refType,
-    refId: input.refId,
+    refType: input.refType ?? undefined,
+    refId: input.refId ?? undefined,
     serialBound: serial,
   });
 
@@ -281,6 +298,7 @@ export async function bindSerialFromHolderBalance(
       status: "sold",
       holderUserId: null,
       intakeBatchId: input.intakeBatchId ?? null,
+      replacementId: input.replacementId ?? null,
       notes: input.note?.trim() || null,
     },
     include: { type: true },
@@ -289,26 +307,19 @@ export async function bindSerialFromHolderBalance(
   await db.stockMovement.create({
     data: {
       unitId: unit.id,
-      type: "sale",
+      type: isSale ? "sale" : "replacement",
       fromHolderId: input.holderUserId,
       toHolderId: null,
       actorUserId: input.actor.id,
-      reasonCode: "field_sale",
+      reasonCode,
       note: input.note ?? null,
       refType: input.refType,
       refId: input.refId,
     },
   });
 
-  await db.stockBalanceMovement.updateMany({
-    where: {
-      typeId: input.type.id,
-      kind: "sell",
-      refType: input.refType,
-      refId: input.refId,
-      serialBound: serial,
-      unitId: null,
-    },
+  await db.stockBalanceMovement.update({
+    where: { id: debit.id },
     data: { unitId: unit.id },
   });
 

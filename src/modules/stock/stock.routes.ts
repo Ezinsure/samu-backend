@@ -37,6 +37,8 @@ import {
 } from "./stock.schemas.js";
 import * as service from "./stock.service.js";
 import * as salesStock from "./stock-sales.service.js";
+import { canReplaceDevices } from "./stock-replacements.routes.js";
+import { replaceUnit } from "./stock-replacements.service.js";
 import * as returns from "./stock-returns.service.js";
 import * as reports from "./stock-reports.service.js";
 import * as transfers from "./stock-transfers.service.js";
@@ -392,15 +394,17 @@ stockRouter.post(
   },
 );
 
+/** Superseded by POST /stock/replacements; removed with the current form. */
 stockRouter.post(
   "/units/replace",
+  canReplaceDevices,
   requireWrite,
   writeLimiter,
   async (req, res, next) => {
     try {
       if (!req.user) throw errors.unauthorized();
       const body = replaceUnitSchema.parse(req.body);
-      const data = await salesStock.replaceUnit(body, req.user, meta(req));
+      const data = await replaceUnit(body, req.user, meta(req));
       res.status(201).json({ data });
     } catch (error) {
       next(error);

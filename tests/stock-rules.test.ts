@@ -25,6 +25,7 @@ describe("stock status rules", () => {
     const blocked: StockUnitStatus[] = [
       "damaged",
       "sold",
+      "replaced_out",
       "in_transit",
       "returned_to_supplier",
       "written_off",
@@ -36,11 +37,10 @@ describe("stock status rules", () => {
     expect(RETURNABLE_STATUSES).not.toContain("in_warehouse");
   });
 
-  it("shows every status in reports except the unused replaced_out", () => {
-    const missing = Object.values(StockUnitStatus).filter(
-      (s) => !STOCK_STATUS_ORDER.includes(s),
+  it("shows every status in reports", () => {
+    expect([...STOCK_STATUS_ORDER].sort()).toEqual(
+      Object.values(StockUnitStatus).sort(),
     );
-    expect(missing).toEqual(["replaced_out"]);
     expect(Object.keys(STOCK_STATUS_LABEL).sort()).toEqual(
       Object.values(StockUnitStatus).sort(),
     );

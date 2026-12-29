@@ -2,10 +2,8 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { StockItemType } from "@prisma/client";
 import { prisma } from "../../src/lib/prisma.js";
-import {
-  consumeUnits,
-  replaceUnit,
-} from "../../src/modules/stock/stock-sales.service.js";
+import { replaceUnit } from "../../src/modules/stock/stock-replacements.service.js";
+import { consumeUnits } from "../../src/modules/stock/stock-sales.service.js";
 import type { AuthUser } from "../../src/types/express.js";
 import {
   createCoaClient,
@@ -223,7 +221,12 @@ describe("copying in replacements made before this table existed", () => {
       include: { previousReplacement: { select: { newUnitId: true } } },
     });
     return rows
-      .map(({ id, previousReplacementId, createdAt, updatedAt, ...row }) => row)
+      .map(({ id, previousReplacementId, createdAt, updatedAt, ...row }) => ({
+        ...row,
+        // For a device SAMU had never seen, only the new code can name who
+        // served the client: it reads their log, which old swaps did not do.
+        soldByUserId: row.oldUnitPriorStatus ? row.soldByUserId : null,
+      }))
       .sort((a, b) => a.newUnitId.localeCompare(b.newUnitId));
   }
 
