@@ -6,6 +6,7 @@ import type {
 import { errors } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
+import { normalizeSerial } from "./stock-serial.js";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -243,7 +244,7 @@ export async function bindSerialFromHolderBalance(
   if (!isQuantityTracked(input.type)) {
     throw errors.badRequest(`${input.type.label} is not quantity-tracked`);
   }
-  const serial = input.serial.trim().toUpperCase().replace(/\s+/g, "");
+  const serial = normalizeSerial(input.serial);
   if (serial.length < 3) {
     throw errors.badRequest("SIM serial is too short");
   }

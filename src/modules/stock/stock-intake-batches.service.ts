@@ -4,6 +4,7 @@ import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
 import { formatAttributeLabel } from "./stock-attributes.js";
 import type { ListIntakeBatchesQuery } from "./stock.schemas.js";
+import { STOCK_STATUS_LABEL, STOCK_STATUS_ORDER } from "./stock-status.js";
 
 function requireAdmin(actor: AuthUser) {
   if (actor.role !== "ADMIN" && actor.role !== "OPERATIONS_MANAGER") {
@@ -12,29 +13,6 @@ function requireAdmin(actor: AuthUser) {
     );
   }
 }
-
-const STATUS_ORDER: StockUnitStatus[] = [
-  "in_warehouse",
-  "in_transit",
-  "with_holder",
-  "sold",
-  "returned_by_customer",
-  "damaged",
-  "returned_to_supplier",
-  "written_off",
-];
-
-const STATUS_LABEL: Record<StockUnitStatus, string> = {
-  in_warehouse: "In warehouse",
-  in_transit: "In transit",
-  with_holder: "With field holders",
-  sold: "With clients",
-  replaced_out: "Replaced out",
-  returned_by_customer: "Returned by customer",
-  damaged: "Faulty / damaged",
-  returned_to_supplier: "Returned to supplier",
-  written_off: "Deactivated",
-};
 
 export type BatchCompositionRow = {
   status: StockUnitStatus;
@@ -70,12 +48,12 @@ function buildComposition(
   total: number,
 ): BatchCompositionRow[] {
   const rows: BatchCompositionRow[] = [];
-  for (const status of STATUS_ORDER) {
+  for (const status of STOCK_STATUS_ORDER) {
     const count = counts.get(status) ?? 0;
     if (count === 0) continue;
     rows.push({
       status,
-      label: STATUS_LABEL[status],
+      label: STOCK_STATUS_LABEL[status],
       count,
       percent: total > 0 ? Math.round((count / total) * 1000) / 10 : 0,
     });
@@ -397,4 +375,3 @@ export async function getIntakeBatch(id: string, actor: AuthUser) {
   };
 }
 
-export { STATUS_LABEL };

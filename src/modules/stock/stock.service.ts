@@ -26,6 +26,8 @@ import type {
   UpdateStockUnitInput,
 } from "./stock.schemas.js";
 import { findUnitsOnOpenReturn } from "./stock-returns.service.js";
+import { normalizeSerial } from "./stock-serial.js";
+import { METADATA_EDITABLE_STATUSES } from "./stock-status.js";
 
 type RequestMeta = { ip?: string; userAgent?: string };
 
@@ -58,10 +60,6 @@ function requireStockAccess(actor: AuthUser) {
 
 function isInventoryAdmin(actor: AuthUser) {
   return actor.role === "ADMIN" || actor.role === "OPERATIONS_MANAGER";
-}
-
-function normalizeSerial(raw: string): string {
-  return raw.trim().toUpperCase().replace(/\s+/g, "");
 }
 
 const INTAKE_INSERT_CHUNK = 250;
@@ -1294,12 +1292,6 @@ export async function getUnit(id: string, actor: AuthUser) {
     })),
   };
 }
-
-const METADATA_EDITABLE_STATUSES: StockUnitStatus[] = [
-  "in_warehouse",
-  "with_holder",
-  "returned_by_customer",
-];
 
 /**
  * Admin correction of unit serial / attributes / condition / notes.

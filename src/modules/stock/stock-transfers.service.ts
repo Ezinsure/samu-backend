@@ -31,10 +31,7 @@ import type {
   RespondQuantityAssignmentInput,
   RespondTransferInput,
 } from "./stock.schemas.js";
-
-function normalizeSerial(raw: string): string {
-  return raw.trim().toUpperCase().replace(/\s+/g, "");
-}
+import { normalizeSerial } from "./stock-serial.js";
 
 type RequestMeta = { ip?: string; userAgent?: string };
 

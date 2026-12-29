@@ -29,10 +29,10 @@ import {
   summarizeTypes,
   toPublicTransfer,
 } from "./stock-transfers.service.js";
+import { RETURNABLE_STATUSES } from "./stock-status.js";
 
 type RequestMeta = { ip?: string; userAgent?: string };
 
-const RETURNABLE_STATUSES = ["with_holder", "returned_by_customer"] as const;
 const OPEN_RETURN_STATUSES = ["draft", "pending"] as const;
 
 function isQuantityReturnTransfer(row: {
@@ -101,11 +101,7 @@ async function assertReturnableUnits(unitIds: string[], holderUserId: string) {
     if (unit.holderUserId !== holderUserId) {
       throw errors.forbidden(`Unit ${unit.serial} is not in the holder's stock`);
     }
-    if (
-      !RETURNABLE_STATUSES.includes(
-        unit.status as (typeof RETURNABLE_STATUSES)[number],
-      )
-    ) {
+    if (!RETURNABLE_STATUSES.includes(unit.status)) {
       throw errors.badRequest(
         `Unit ${unit.serial} cannot be returned (status: ${unit.status})`,
       );
@@ -313,11 +309,7 @@ export async function updateReturn(
     if (unit.holderUserId !== existing.fromUserId) {
       throw errors.forbidden(`Unit ${unit.serial} is not in the holder's stock`);
     }
-    if (
-      !RETURNABLE_STATUSES.includes(
-        unit.status as (typeof RETURNABLE_STATUSES)[number],
-      )
-    ) {
+    if (!RETURNABLE_STATUSES.includes(unit.status)) {
       throw errors.badRequest(
         `Unit ${unit.serial} cannot be returned (status: ${unit.status})`,
       );
@@ -706,7 +698,7 @@ export async function confirmReturn(
         where: {
           id: item.unitId,
           holderUserId: existing.fromUserId,
-          status: { in: [...RETURNABLE_STATUSES] },
+          status: { in: RETURNABLE_STATUSES },
         },
         data: {
           status: nextStatus,

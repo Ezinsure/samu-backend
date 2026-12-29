@@ -4,15 +4,12 @@ import { writeAuditLog } from "../../lib/audit.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
 import { findUnitsOnOpenReturn } from "./stock-returns.service.js";
+import { normalizeSerial } from "./stock-serial.js";
+import { SELLABLE_STATUSES } from "./stock-status.js";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
 type RequestMeta = { ip?: string; userAgent?: string };
-
-const AVAILABLE_STATUSES: StockUnitStatus[] = [
-  "with_holder",
-  "returned_by_customer",
-];
 
 function isAdmin(actor: AuthUser) {
   return actor.role === "ADMIN";
@@ -41,7 +38,7 @@ export async function listAvailableUnits(
   const page = opts?.page ?? 1;
   const pageSize = opts?.pageSize ?? 50;
   const where: Prisma.StockUnitWhereInput = {
-    status: { in: AVAILABLE_STATUSES },
+    status: { in: SELLABLE_STATUSES },
   };
 
   if (isAdmin(actor) && opts?.holderUserId) {
@@ -142,7 +139,7 @@ export async function consumeUnits(
   }
 
   for (const unit of units) {
-    if (!AVAILABLE_STATUSES.includes(unit.status)) {
+    if (!SELLABLE_STATUSES.includes(unit.status)) {
       throw errors.badRequest(
         `Unit ${unit.serial} is not available in hand (status: ${unit.status})`,
       );
@@ -168,7 +165,7 @@ export async function consumeUnits(
     const updated = await db.stockUnit.updateMany({
       where: {
         id: unit.id,
-        status: { in: AVAILABLE_STATUSES },
+        status: { in: SELLABLE_STATUSES },
         holderUserId: unit.holderUserId,
       },
       // Clear holder so sold units never mix into "her stock" holder filters.
@@ -499,7 +496,7 @@ export async function replaceUnit(
         },
       });
     } else if (input.oldSerialManual) {
-      const serial = input.oldSerialManual.trim().toUpperCase().replace(/\s+/g, "");
+      const serial = normalizeSerial(input.oldSerialManual);
       const clash = await tx.stockUnit.findFirst({
         where: { typeId: newUnit.typeId, serial },
       });

@@ -8,13 +8,9 @@ import type {
   DisposeFaultyInput,
   ListFaultyQuery,
 } from "./stock.schemas.js";
+import { FAULTY_CONFIRMABLE_STATUSES } from "./stock-status.js";
 
 type RequestMeta = { ip?: string; userAgent?: string };
-
-const CONFIRMABLE: StockUnitStatus[] = [
-  "in_warehouse",
-  "returned_by_customer",
-];
 
 function requireAdmin(actor: AuthUser) {
   if (actor.role !== "ADMIN" && actor.role !== "OPERATIONS_MANAGER") {
@@ -121,7 +117,7 @@ export async function confirmFaulty(
   }
 
   for (const unit of units) {
-    if (!CONFIRMABLE.includes(unit.status)) {
+    if (!FAULTY_CONFIRMABLE_STATUSES.includes(unit.status)) {
       throw errors.badRequest(
         `Unit ${unit.serial} cannot be confirmed faulty from status ${unit.status}`,
       );
@@ -136,7 +132,7 @@ export async function confirmFaulty(
       const updated = await tx.stockUnit.updateMany({
         where: {
           id: unit.id,
-          status: { in: CONFIRMABLE },
+          status: { in: FAULTY_CONFIRMABLE_STATUSES },
         },
         data: {
           status: "damaged",

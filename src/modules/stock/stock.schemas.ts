@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeSerial } from "./stock-serial.js";
 
 export const stockUnitStatusSchema = z.enum([
   "in_warehouse",
@@ -102,7 +103,7 @@ const serialSchema = z
   .trim()
   .min(3)
   .max(80)
-  .transform((v) => v.toUpperCase().replace(/\s+/g, ""));
+  .transform(normalizeSerial);
 
 const optionalIsoDate = z
   .string()
