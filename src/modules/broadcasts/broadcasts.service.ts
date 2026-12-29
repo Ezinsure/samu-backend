@@ -26,7 +26,10 @@ import {
 } from "../../lib/storage.js";
 import type { AuthUser } from "../../types/express.js";
 import { loadCoaMonthReport } from "../coa-performance/coa-performance.service.js";
-import { notifyBroadcastLifecycle } from "./broadcast-alerts.js";
+import {
+  notifyBroadcastCcSummary,
+  notifyBroadcastLifecycle,
+} from "./broadcast-alerts.js";
 import {
   listAudiencePresetMeta,
   resolveAudienceUsers,
@@ -439,7 +442,13 @@ function campaignScopeWhere(
 async function requireVisibleCampaign(id: string, actor: AuthUser) {
   const row = await prisma.broadcastCampaign.findFirst({
     where: { id, ...campaignScopeWhere(actor) },
-    select: { id: true, subject: true, bodyTemplate: true, ccEmailsJson: true },
+    select: {
+      id: true,
+      subject: true,
+      bodyTemplate: true,
+      ccEmailsJson: true,
+      ccSampleSentAt: true,
+    },
   });
   if (!row) throw errors.notFound("Campaign not found");
   return row;
@@ -1201,6 +1210,7 @@ export async function exportDeliveriesCsv(
   });
 
   const ccEmails = normalizeBroadcastNotifyEmails(campaign.ccEmailsJson);
+  const usesSampleCc = Boolean(campaign.ccSampleSentAt);
   const header = [
     "name",
     "email",
@@ -1241,9 +1251,17 @@ export async function exportDeliveriesCsv(
         ? renderTemplate(campaign.bodyTemplate, vars)
         : campaign.bodyTemplate);
 
-    const ccForRecipient = ccEmails.filter(
-      (email) => email !== mapped.toEmail.trim().toLowerCase(),
-    );
+    const storedCc = Array.isArray(payload.ccApplied)
+      ? payload.ccApplied.filter((email): email is string => typeof email === "string")
+      : null;
+    const ccForRecipient =
+      storedCc ??
+      // Campaigns sent before sample tracking still recorded CC on every delivered email.
+      (!usesSampleCc && ccEmails.length > 0 && mapped.status === "sent"
+        ? ccEmails.filter(
+            (email) => email !== mapped.toEmail.trim().toLowerCase(),
+          )
+        : []);
     return [
       escape(mapped.toUser.name),
       escape(mapped.toEmail),
@@ -1282,7 +1300,13 @@ export async function processCampaign(campaignId: string) {
     },
   });
   if (!campaign) return;
-  if (campaign.status === "completed" || campaign.status === "cancelled") {
+  if (campaign.status === "cancelled") {
+    return;
+  }
+  if (campaign.status === "completed") {
+    if (!campaign.ccSummarySentAt) {
+      void notifyBroadcastCcSummary(campaignId);
+    }
     return;
   }
 
@@ -1358,9 +1382,12 @@ export async function processCampaign(campaignId: string) {
       },
     });
     void notifyBroadcastLifecycle(campaignId, "failed");
+    void notifyBroadcastCcSummary(campaignId);
     return;
   }
 
+  const ccEmails = normalizeBroadcastNotifyEmails(campaign.ccEmailsJson);
+  let ccSampleSent = Boolean(campaign.ccSampleSentAt);
   let processed = 0;
   for (;;) {
     const batch = await prisma.broadcastDelivery.findMany({
@@ -1399,9 +1426,10 @@ export async function processCampaign(campaignId: string) {
           headerImage,
         });
         const recipientEmail = delivery.toEmail.trim().toLowerCase();
-        const cc = normalizeBroadcastNotifyEmails(campaign.ccEmailsJson).filter(
-          (email) => email !== recipientEmail,
-        );
+        const cc =
+          !ccSampleSent && ccEmails.length > 0
+            ? ccEmails.filter((email) => email !== recipientEmail)
+            : [];
         const result = await sendMail({
           ...mail,
           ...(cc.length > 0 ? { cc } : {}),
@@ -1425,12 +1453,26 @@ export async function processCampaign(campaignId: string) {
         } else {
           await prisma.broadcastDelivery.update({
             where: { id: delivery.id },
-            data: { status: "sent", sentAt: new Date(), errorMessage: null },
+            data: {
+              status: "sent",
+              sentAt: new Date(),
+              errorMessage: null,
+              payload: {
+                ...payload,
+                ccApplied: cc,
+              } as Prisma.InputJsonValue,
+            },
           });
           await prisma.broadcastCampaign.update({
             where: { id: campaignId },
-            data: { sentCount: { increment: 1 } },
+            data: {
+              sentCount: { increment: 1 },
+              ...(cc.length > 0 && !ccSampleSent
+                ? { ccSampleSentAt: new Date() }
+                : {}),
+            },
           });
+          if (cc.length > 0) ccSampleSent = true;
         }
       } catch (err) {
         const message =
@@ -1465,6 +1507,7 @@ export async function processCampaign(campaignId: string) {
 
   if (remaining === 0) {
     void notifyBroadcastLifecycle(campaignId, "completed");
+    void notifyBroadcastCcSummary(campaignId);
   }
 
   logger.info({ campaignId, processed }, "Broadcast batch finished");

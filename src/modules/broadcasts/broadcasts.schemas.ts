@@ -165,7 +165,7 @@ export const createBroadcastSchema = periodFieldsSchema.and(
     headerImageId: z.string().trim().min(1).optional(),
     /** Sample user for validation only — ignored when sending. */
     previewUserId: z.string().trim().min(1).optional(),
-    /** Copied on every recipient email. */
+    /** Copied on the first successful recipient email, then sent a campaign summary. */
     ccEmails: z.array(z.string().trim().email().max(200)).max(10).optional(),
     sendNow: z.boolean().default(true),
   }),
