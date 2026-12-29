@@ -159,6 +159,9 @@ Create the bucket in the provider console first. Local MinIO credentials match D
 | `npm run build` | Compile TypeScript to `dist/` |
 | `npm start` | Run compiled `dist/server.js` |
 | `npm run lint` | Typecheck (`tsc --noEmit`) |
+| `npm test` | Unit tests (no database needed) |
+| `npm run test:db:up` / `test:db:down` | Start / stop the disposable test database (Docker, port `54330`) |
+| `npm run test:integration` | Stock tests against that database. Refuses to run on anything but a local `*_test` database |
 | `npm run prisma:generate` | Generate Prisma Client |
 | `npm run prisma:migrate` | Create/apply migrations (dev) |
 | `npm run prisma:deploy` | Apply migrations (CI / production) |

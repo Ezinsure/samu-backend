@@ -3,6 +3,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
+    // These need PostgreSQL: see vitest.integration.config.mts.
+    exclude: ["tests/integration/**", "node_modules/**"],
     // Unit tests never touch a real database or mail provider; these values
     // only satisfy the env validation in src/config/env.ts.
     env: {
