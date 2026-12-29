@@ -93,6 +93,29 @@ export async function createSoldRouter(input: {
   return { unit, sale };
 }
 
+/** A client row as created when a COA logs an internet activation. */
+export async function createCoaClient(coa: AuthUser) {
+  const n = next();
+  const metric = await prisma.coaMetric.create({
+    data: {
+      key: `metric_${n}`,
+      label: `Metric ${n}`,
+      monthlyTarget: 10,
+      evidenceType: "client_rows",
+    },
+  });
+  const entry = await prisma.coaPerformanceEntry.create({
+    data: { metricId: metric.id, coaUserId: coa.id, month: "2026-12" },
+  });
+  return prisma.coaEvidenceClient.create({
+    data: {
+      entryId: entry.id,
+      fullName: `COA Client ${n}`,
+      phone: "0781111111",
+    },
+  });
+}
+
 export function findUnit(id: string) {
   return prisma.stockUnit.findUniqueOrThrow({ where: { id } });
 }

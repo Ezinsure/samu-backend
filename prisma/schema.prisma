@@ -381,6 +381,11 @@ model User {
   locationMovesRequested  AgentLocationChangeRequest[] @relation("LocationMoveRequester")
   locationMovesDecided    AgentLocationChangeRequest[] @relation("LocationMoveDecider")
   notifications           Notification[]               @relation("NotificationRecipient")
+  replacementsPerformed   DeviceReplacement[] @relation("ReplacementPerformer")
+  replacementsIssued      DeviceReplacement[] @relation("ReplacementIssuer")
+  replacementsOfOwnSales  DeviceReplacement[] @relation("ReplacementSeller")
+  replacementsReversed    DeviceReplacement[] @relation("ReplacementReverser")
+  replacementsPriorHolder DeviceReplacement[] @relation("ReplacementPriorHolder")
 
   @@index([role])
   @@index([status])
@@ -814,6 +819,7 @@ model Sale {
   tcUser     User            @relation("SaleTc", fields: [tcUserId], references: [id], onDelete: Restrict)
   lead       Lead?           @relation(fields: [leadId], references: [id], onDelete: SetNull)
   onboarding OnboardingCase? @relation(fields: [onboardingId], references: [id], onDelete: SetNull)
+  deviceReplacements DeviceReplacement[]
 
   @@index([tcUserId])
   @@index([serviceLine])
@@ -1213,6 +1219,7 @@ model CoaEvidenceClient {
   createdAt       DateTime @default(now()) @map("created_at")
 
   entry CoaPerformanceEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  deviceReplacements DeviceReplacement[]
 
   @@index([entryId])
   @@index([phone])
@@ -1373,7 +1380,8 @@ model StockUnit {
   holderUserId String?         @map("holder_user_id")
   /// Intake shipment this serial arrived with (null for legacy units).
   intakeBatchId String?        @map("intake_batch_id")
-  /// Shared id linking new outbound unit + old/faulty inbound unit for a replacement.
+  /// Latest replacement this unit took part in. Overwritten by the next one, so
+  /// use DeviceReplacement for history.
   replacementId String?        @map("replacement_id")
   attributes   Json?
   condition    String?
@@ -1387,6 +1395,9 @@ model StockUnit {
   movements   StockMovement[]
   transferItems StockTransferItem[]
   balanceBindings StockBalanceMovement[]
+  replacementsAsNew DeviceReplacement[] @relation("ReplacementNewUnit")
+  replacementsAsOld DeviceReplacement[] @relation("ReplacementOldUnit")
+  replacementsAsSim DeviceReplacement[] @relation("ReplacementNewSim")
 
   @@unique([typeId, serial])
   @@index([status])
@@ -1420,6 +1431,86 @@ model StockMovement {
   @@index([actorUserId])
   @@index([refType, refId])
   @@map("stock_movements")
+}
+
+/// Why a client's device was replaced.
+enum DeviceReplacementReason {
+  no_power
+  no_signal
+  physical_damage
+  other
+}
+
+/// One swap of a client's device. Never a sale: the original sale stays as it
+/// was, and the client's current device is found through these records.
+model DeviceReplacement {
+  id        String @id @default(cuid())
+  /// Device handed to the client.
+  newUnitId String @map("new_unit_id")
+  /// Device collected from the client.
+  oldUnitId String @map("old_unit_id")
+
+  /// Where stock said the old device was before the swap; used to undo it.
+  /// Null status = the device was unknown to SAMU and this swap created it.
+  oldUnitPriorStatus   StockUnitStatus? @map("old_unit_prior_status")
+  oldUnitPriorHolderId String?          @map("old_unit_prior_holder_id")
+
+  /// Set only when the client also changed SIM. The old SIM may predate SAMU,
+  /// so it is kept as a serial rather than a link.
+  newSimUnitId String? @map("new_sim_unit_id")
+  oldSimSerial String? @map("old_sim_serial")
+
+  /// Client as known at swap time; survives deletion of the linked record.
+  clientName       String? @map("client_name")
+  clientPhone      String? @map("client_phone")
+  saleId           String? @map("sale_id")
+  evidenceClientId String? @map("evidence_client_id")
+
+  /// The swap that gave the client the device now being replaced, if any.
+  previousReplacementId String? @map("previous_replacement_id")
+
+  /// Null on replacements recorded before reasons were captured.
+  reason DeviceReplacementReason?
+  note   String?
+
+  performedByUserId String  @map("performed_by_user_id")
+  /// Holder whose stock the new device came from.
+  issuedFromUserId  String? @map("issued_from_user_id")
+  /// Whoever originally gave the client the old device, when known.
+  soldByUserId      String? @map("sold_by_user_id")
+
+  /// Client-generated key, so a retried request cannot create a second swap.
+  idempotencyKey String? @map("idempotency_key")
+
+  reversedAt       DateTime? @map("reversed_at")
+  reversedByUserId String?   @map("reversed_by_user_id")
+  reversalReason   String?   @map("reversal_reason")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  newUnit             StockUnit           @relation("ReplacementNewUnit", fields: [newUnitId], references: [id], onDelete: Restrict)
+  oldUnit             StockUnit           @relation("ReplacementOldUnit", fields: [oldUnitId], references: [id], onDelete: Restrict)
+  newSimUnit          StockUnit?          @relation("ReplacementNewSim", fields: [newSimUnitId], references: [id], onDelete: Restrict)
+  oldUnitPriorHolder  User?               @relation("ReplacementPriorHolder", fields: [oldUnitPriorHolderId], references: [id], onDelete: SetNull)
+  sale                Sale?               @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  evidenceClient      CoaEvidenceClient?  @relation(fields: [evidenceClientId], references: [id], onDelete: SetNull)
+  previousReplacement DeviceReplacement?  @relation("ReplacementChain", fields: [previousReplacementId], references: [id], onDelete: SetNull)
+  nextReplacements    DeviceReplacement[] @relation("ReplacementChain")
+  performedBy         User                @relation("ReplacementPerformer", fields: [performedByUserId], references: [id], onDelete: Restrict)
+  issuedFrom          User?               @relation("ReplacementIssuer", fields: [issuedFromUserId], references: [id], onDelete: SetNull)
+  soldBy              User?               @relation("ReplacementSeller", fields: [soldByUserId], references: [id], onDelete: SetNull)
+  reversedBy          User?               @relation("ReplacementReverser", fields: [reversedByUserId], references: [id], onDelete: Restrict)
+
+  /// Scoped to the user, so one person's key can never reveal another's swap.
+  @@unique([performedByUserId, idempotencyKey])
+  @@index([newUnitId])
+  @@index([oldUnitId])
+  @@index([saleId])
+  @@index([evidenceClientId])
+  @@index([previousReplacementId])
+  @@index([createdAt])
+  @@map("device_replacements")
 }
 
 /// Two-party application for assigning stock out of warehouse (or returning it later).

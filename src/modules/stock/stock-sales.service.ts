@@ -3,6 +3,7 @@ import { errors } from "../../lib/errors.js";
 import { writeAuditLog } from "../../lib/audit.js";
 import { prisma } from "../../lib/prisma.js";
 import type { AuthUser } from "../../types/express.js";
+import { resolveReplacementClient } from "./stock-replacements.service.js";
 import { findUnitsOnOpenReturn } from "./stock-returns.service.js";
 import { normalizeSerial } from "./stock-serial.js";
 import { SELLABLE_STATUSES } from "./stock-status.js";
@@ -420,6 +421,20 @@ export async function replaceUnit(
   const refType =
     input.clientRefType ?? saleMovement?.refType ?? undefined;
   const refId = input.clientRefId ?? saleMovement?.refId ?? undefined;
+  const client = await resolveReplacementClient(prisma, {
+    chosenRef:
+      input.clientRefType && input.clientRefId
+        ? { type: input.clientRefType, id: input.clientRefId }
+        : undefined,
+    handover: saleMovement,
+  });
+  // Movements keep only the user id, and that account may since be deleted.
+  const seller = saleMovement?.fromHolderId
+    ? await prisma.user.findUnique({
+        where: { id: saleMovement.fromHolderId },
+        select: { id: true },
+      })
+    : null;
 
   const result = await prisma.$transaction(async (tx) => {
     const updatedNew = await tx.stockUnit.updateMany({
@@ -547,6 +562,21 @@ export async function replaceUnit(
         },
       });
     }
+
+    await tx.deviceReplacement.create({
+      data: {
+        id: replacementId,
+        newUnitId: newUnit.id,
+        oldUnitId: oldUnitId!,
+        oldUnitPriorStatus: oldUnit?.status ?? null,
+        oldUnitPriorHolderId: oldUnit?.holderUserId ?? null,
+        ...client,
+        note,
+        performedByUserId: actor.id,
+        issuedFromUserId: holderId,
+        soldByUserId: seller?.id ?? null,
+      },
+    });
 
     return { oldUnitId: oldUnitId!, oldSerial: oldSerial! };
   });
